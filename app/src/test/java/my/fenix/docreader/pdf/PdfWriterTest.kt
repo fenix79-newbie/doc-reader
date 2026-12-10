@@ -38,13 +38,14 @@ class PdfWriterTest {
         dir = File(System.getProperty("java.io.tmpdir"), "pdfw-" + System.nanoTime()).apply { mkdirs() }
     }
 
-    private fun source(password: String? = null, form: Boolean = true, rotate: Int = 0): File {
+    private fun source(password: String? = null, form: Boolean = true, rotate: Int = 0, needAppearances: Boolean = false): File {
         val f = File(dir, "src-" + System.nanoTime() + ".pdf")
         PDDocument().use { doc ->
             repeat(2) { doc.addPage(PDPage(PDRectangle.A4).also { it.rotation = rotate }) }
             if (form) {
                 val acro = PDAcroForm(doc)
                 doc.documentCatalog.acroForm = acro
+                acro.needAppearances = needAppearances
                 val res = PDResources()
                 res.put(COSName.getPDFName("Helv"), PDType1Font.HELVETICA)
                 acro.defaultResources = res
@@ -139,15 +140,51 @@ class PdfWriterTest {
         PDDocument.load(out).use { assertFalse(it.isEncrypted) }
     }
 
-    @Test fun chineseFormFallsBack() {
+    @Test fun chineseFormIsFlattenedToAPicture() {
         val out = File(dir, "zh.pdf")
         val r = PdfWriter.save(source(), null, emptyList(), mapOf("name" to "张三"), SaveOptions(true), out)
-        assertTrue(r.warnings.toString(), r.warnings.any { it.contains("中文") })
+        assertTrue(r.warnings.toString(), r.warnings.any { it.contains("固化") })
+        PDDocument.load(out).use {
+            assertEquals(null, it.documentCatalog.acroForm.getField("name"))
+            assertTrue(it.getPage(0).annotations.none { a -> a.subtype == "Widget" })
+            assertTrue(it.getPage(0).resources.xObjectNames.iterator().hasNext())
+        }
+    }
+
+    private fun assertTextFieldsDrawn(out: File, expected: Map<String, String>) {
         PDDocument.load(out).use {
             val form = it.documentCatalog.acroForm
-            assertTrue(form.needAppearances)
-            assertEquals("张三", (form.getField("name") as PDTextField).value)
+            for ((name, value) in expected) {
+                val field = form.getField(name) as PDTextField
+                assertEquals(value, field.value)
+                val ap = field.widgets[0].appearance?.normalAppearance
+                assertTrue("appearance stream missing for " + name, ap != null && ap.isStream)
+                val content = ap!!.appearanceStream.cosObject.createInputStream().use { s -> String(s.readBytes(), Charsets.ISO_8859_1) }
+                assertTrue(name + ": " + content, content.contains(value))
+            }
         }
+    }
+
+    @Test fun filledFieldsGetAnAppearanceSoViewersDrawThemAtOnce() {
+        for (need in listOf(false, true)) {
+            val out = File(dir, "ap-" + need + ".pdf")
+            val r = PdfWriter.save(source(needAppearances = need), null, emptyList(), mapOf("name" to "Fenix"), SaveOptions(true), out)
+            assertTrue(r.warnings.toString(), r.warnings.isEmpty())
+            assertTextFieldsDrawn(out, mapOf("name" to "Fenix"))
+        }
+    }
+
+    @Test fun realWorldFormFromAReportlabFile() {
+        // 04-表单.pdf as given to the owner for testing: made by reportlab, which sets NeedAppearances.
+        val src = File(dir, "form.pdf")
+        javaClass.classLoader!!.getResourceAsStream("pdf/form-reportlab.pdf")!!.use { i -> src.outputStream().use { o -> i.copyTo(o) } }
+        val fields = PdfWriter.load(src, null).use { PdfForms.read(it) }.filter { it.type == FieldType.TEXT }
+        assertTrue(fields.isNotEmpty())
+        val values = fields.take(2).associate { it.name to "Fenix" + it.name.length }
+        val out = File(dir, "form-out.pdf")
+        val r = PdfWriter.save(src, null, emptyList(), values, SaveOptions(true), out)
+        assertTrue(r.warnings.toString(), r.warnings.isEmpty())
+        assertTextFieldsDrawn(out, values)
     }
 
     @Test fun noFormWarns() {

@@ -102,6 +102,7 @@ import my.fenix.docreader.pdf.PdfForms
 import my.fenix.docreader.pdf.PdfMark
 import my.fenix.docreader.pdf.PdfSession
 import my.fenix.docreader.pdf.PdfWriter
+import my.fenix.docreader.pdf.RenderPlan
 import my.fenix.docreader.pdf.SaveOptions
 import my.fenix.docreader.pdf.StampKind
 import my.fenix.docreader.pdf.TocEntry
@@ -138,6 +139,12 @@ fun PdfScreen(ref: DocRef, onClose: () -> Unit, onOpenOther: (Uri) -> Unit) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val dark = isSystemInDarkTheme()
+    // The file on screen. Changes when "save as" switches the viewer to the new file.
+    var cur by remember { mutableStateOf(ref) }
+    val cacheBytes = remember {
+        val am = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        RenderPlan.cacheBytes(Runtime.getRuntime().maxMemory(), am?.isLowRamDevice == true)
+    }
 
     var file by remember { mutableStateOf<File?>(null) }
     var state by remember { mutableStateOf<PdfViewState?>(null) }
@@ -163,7 +170,7 @@ fun PdfScreen(ref: DocRef, onClose: () -> Unit, onOpenOther: (Uri) -> Unit) {
         try {
             val session = PdfSession.open(context, f, password)
             askPassword = false
-            val s = PdfViewState(session)
+            val s = PdfViewState(session, cacheBytes)
             state = s
             // Restore the last position: "p:page:fraction".
             graph.recents.position(ref.uri)?.removePrefix("p:")?.split(':')?.let { parts ->
@@ -212,7 +219,7 @@ fun PdfScreen(ref: DocRef, onClose: () -> Unit, onOpenOther: (Uri) -> Unit) {
             .debounce(500)
             .collect { (i, o) ->
                 val frac = o / st.pageHeightPx(i).coerceAtLeast(1f)
-                graph.recents.savePosition(ref.uri, "p:$i:" + String.format(Locale.ROOT, "%.4f", frac))
+                graph.recents.savePosition(cur.uri, "p:$i:" + String.format(Locale.ROOT, "%.4f", frac))
             }
     }
 
@@ -307,32 +314,73 @@ fun PdfScreen(ref: DocRef, onClose: () -> Unit, onOpenOther: (Uri) -> Unit) {
         saving = true
         scope.launch {
             val out = File(graph.files.scratchDir, "save-" + System.nanoTime() + ".pdf")
+            val dest = target ?: cur.uri
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val report = PdfWriter.save(src, st.session.password, st.marks.toList(), st.formValues.toMap(), SaveOptions(keepEncryption = keep), out)
-                    val dest = target ?: ref.uri
                     graph.files.overwrite(dest) { os -> out.inputStream().use { it.copyTo(os) } }
                     report
                 }
             }
-            out.delete()
-            saving = false
-            result.fold(
-                onSuccess = { report ->
-                    st.marks.clear()
-                    st.formValues.clear()
-                    if (report.warnings.isNotEmpty()) snackbar.showSnackbar(report.warnings.joinToString("\n").take(400))
-                    else snackbar.showSnackbar("已保存")
-                    if (leaveAfterSave) onClose() else onOpenOther(target ?: ref.uri)
-                },
-                onFailure = { e ->
-                    leaveAfterSave = false
-                    snackbar.showSnackbar(
-                        if (e is OutOfMemoryError) "文件太大，保存时内存不够。"
-                        else "保存失败：" + (e.message ?: e.javaClass.simpleName),
-                    )
-                },
-            )
+            val report = result.getOrNull()
+            if (report == null) {
+                out.delete()
+                saving = false
+                leaveAfterSave = false
+                val e = result.exceptionOrNull()
+                snackbar.showSnackbar(
+                    if (e is OutOfMemoryError) "文件太大，保存时内存不够。"
+                    else "保存失败：" + (e?.message ?: e?.javaClass?.simpleName ?: ""),
+                )
+                return@launch
+            }
+            val note = if (report.warnings.isNotEmpty()) report.warnings.joinToString("\n").take(400) else "已保存"
+            if (leaveAfterSave) {
+                out.delete()
+                saving = false
+                scope.launch { snackbar.showSnackbar(note) }
+                onClose()
+                return@launch
+            }
+            // Show the saved result right away: open the saved file in PDFium, drop every cached bitmap,
+            // and keep the page, scroll position and zoom. For "save as", the viewer switches to the new file.
+            val fresh = runCatching { PdfSession.open(context, out, st.session.password) }
+            val newRef = if (target != null) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        val persisted = graph.files.persist(target, flags) || graph.files.hasPersisted(target)
+                        graph.files.describe(target, "application/pdf").also { graph.recents.touch(target, it.name, it.kind, persisted) }
+                    }.getOrNull()
+                }
+            } else {
+                null
+            }
+            val session = fresh.getOrNull()
+            if (session != null) {
+                val old = st.session
+                st.session = session
+                st.clearCache()
+                st.epoch++
+                old.close()
+                st.marks.clear()
+                st.formValues.clear()
+                st.selectedId = null
+                st.pendingNote = null
+                val previous = file
+                file = out
+                if (previous != null && previous != out && previous.parentFile == graph.files.scratchDir) previous.delete()
+                formFields = null
+                formError = null
+                if (newRef != null) cur = newRef
+                saving = false
+                scope.launch { snackbar.showSnackbar(note) }
+            } else {
+                // The file is saved, but the viewer could not reload it. Say so instead of showing stale pages.
+                out.delete()
+                saving = false
+                snackbar.showSnackbar("已保存，但重新载入失败：" + (fresh.exceptionOrNull()?.message ?: "") + "。请退出后重新打开这个文件。")
+            }
         }
     }
 
@@ -380,7 +428,7 @@ fun PdfScreen(ref: DocRef, onClose: () -> Unit, onOpenOther: (Uri) -> Unit) {
                     title = {
                         Column {
                             Text(
-                                (if (s?.dirty == true) "• " else "") + ref.name,
+                                (if (s?.dirty == true) "• " else "") + cur.name,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.titleMedium,
@@ -500,7 +548,7 @@ fun PdfScreen(ref: DocRef, onClose: () -> Unit, onOpenOther: (Uri) -> Unit) {
 
     if (askPassword) {
         PasswordDialog(
-            fileName = ref.name,
+            fileName = cur.name,
             wrong = wrongPassword,
             onSubmit = { pwd -> scope.launch { openWith(pwd) } },
             onCancel = { askPassword = false; onClose() },
@@ -593,12 +641,12 @@ fun PdfScreen(ref: DocRef, onClose: () -> Unit, onOpenOther: (Uri) -> Unit) {
             onDismiss = { pending = null },
         )
         Pending.Save -> if (st != null) SavePdfDialog(
-            defaultName = signedName(ref.name),
+            defaultName = signedName(cur.name),
             encrypted = st.session.password != null,
-            canOverwrite = remember { graph.files.canWrite(ref.uri) },
+            canOverwrite = remember(cur.uri) { graph.files.canWrite(cur.uri) },
             hasStamps = st.marks.any { it is PdfMark.Stamp },
-            onSaveAs = { keep -> pending = null; saveKeep = keep; createPdf.launch(signedName(ref.name)) },
-            onOverwrite = { keep -> pending = null; doSave(ref.uri, keep) },
+            onSaveAs = { keep -> pending = null; saveKeep = keep; createPdf.launch(signedName(cur.name)) },
+            onOverwrite = { keep -> pending = null; doSave(cur.uri, keep) },
             onDismiss = { pending = null; leaveAfterSave = false },
         )
         Pending.Hits -> if (st != null) AlertDialog(

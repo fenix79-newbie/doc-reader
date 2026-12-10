@@ -33,6 +33,11 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Surface
+import my.fenix.docreader.markdown.MdPaths
+import my.fenix.docreader.markdown.TreeDocs
+import my.fenix.docreader.ui.markdown.MdImageLoader
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -131,7 +136,11 @@ fun TextScreen(ref: DocRef, onClose: () -> Unit, onOpenOther: (Uri) -> Unit) {
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var matchIndex by remember { mutableStateOf(0) }
-    var treeUri by remember { mutableStateOf(graph.recents.position(Uri.parse("tree:" + ref.uri))?.let { Uri.parse(it) }) }
+    var treeUri by remember {
+        val stored = graph.recents.position(Uri.parse("tree:" + ref.uri))?.let { Uri.parse(it) }
+        mutableStateOf(grantedTreeFor(context, stored, ref.uri))
+    }
+    var imageEpoch by remember { mutableStateOf(0) }
     var leaveAfterSave by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
@@ -191,28 +200,25 @@ fun TextScreen(ref: DocRef, onClose: () -> Unit, onOpenOther: (Uri) -> Unit) {
             context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         graph.recents.savePosition(Uri.parse("tree:" + ref.uri), uri.toString())
+        MdImageCache.clear()
         treeUri = uri
+        imageEpoch++ // every image, including placeholders already on screen, loads again
+        val outside = TreeDocs.isKnownOutside(uri.toString(), ref.uri.toString())
+        scope.launch {
+            snackbar.showSnackbar(
+                if (outside) "你选的文件夹不包含这个文档，图片可能找不到。请选择文档所在的文件夹。" else "已授权，正在加载图片",
+            )
+        }
     }
 
     val treePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) persistTree(uri)
     }
+    fun pickTree() = treePicker.launch(pickerHint(ref.uri))
 
-    val imageLoader: suspend (String) -> ImageBitmap? = loader@{ src ->
-        if (MdModel.isDataUri(src)) {
-            val b64 = src.substringAfter(";base64,")
-            val bytes = Base64.decode(b64, Base64.DEFAULT)
-            return@loader decodeSampled(bytes)
-        }
-        val segments = MdModel.relativeSegments(src) ?: return@loader null
-        val tree = treeUri ?: return@loader null
-        var doc: DocumentFile? = DocumentFile.fromTreeUri(context, tree)
-        for (s in segments) doc = doc?.findFile(s)
-        val file = doc?.takeIf { it.isFile } ?: return@loader null
-        if (file.length() > 30L * 1024 * 1024) return@loader null
-        val bytes = context.contentResolver.openInputStream(file.uri)?.use { it.readBytes() } ?: return@loader null
-        decodeSampled(bytes)
-    }
+    val imageSource = remember(treeUri, ref.uri) { MdImageSource(context, ref.uri, ref.name, treeUri) }
+    val imageLoader: MdImageLoader = { src -> imageSource.load(src) }
+    val localImages = remember(mdBlocks) { MdModel.imageSources(mdBlocks).filter { MdPaths.isLocal(it) } }
 
     fun doSave(target: SaveTarget, chosen: TextEncoding) {
         val text = edit.text
@@ -364,7 +370,7 @@ fun TextScreen(ref: DocRef, onClose: () -> Unit, onOpenOther: (Uri) -> Unit) {
                             }
                             if (isMd) {
                                 HorizontalDivider()
-                                DropdownMenuItem(text = { Text("授权文件夹以显示本地图片") }, onClick = { menu = false; treePicker.launch(null) })
+                                DropdownMenuItem(text = { Text("授权所在文件夹以显示图片") }, onClick = { menu = false; pickTree() })
                             }
                         }
                     },
@@ -388,7 +394,19 @@ fun TextScreen(ref: DocRef, onClose: () -> Unit, onOpenOther: (Uri) -> Unit) {
                     cursorBrush = SolidColor(colors.link),
                     modifier = Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
                 )
-                isMd -> MarkdownView(
+                isMd -> Column(Modifier.fillMaxSize()) {
+                  if (treeUri == null && localImages.isNotEmpty()) {
+                    Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "这篇文档里有本地图片（共 " + localImages.size + " 张）。授权它所在的文件夹后才能显示。",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Button(onClick = { pickTree() }) { Text("授权所在文件夹以显示图片") }
+                        }
+                    }
+                  }
+                  MarkdownView(
                     blocks = if (edit.text == baseline) mdBlocks else remember(edit.text) { runCatching { MdModel.parse(edit.text) }.getOrDefault(emptyList()) },
                     colors = colors,
                     fontSize = fontSize,
@@ -405,9 +423,11 @@ fun TextScreen(ref: DocRef, onClose: () -> Unit, onOpenOther: (Uri) -> Unit) {
                             pendingLink = link
                         }
                     },
-                    onImageMissing = { treePicker.launch(null) },
-                    modifier = Modifier.fillMaxSize(),
-                )
+                    onImageMissing = { pickTree() },
+                    reloadKey = treeUri.toString() + "#" + imageEpoch,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                  )
+                }
                 else -> SelectionContainer {
                     LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
                         itemsIndexed(chunks.parts) { i, part ->
@@ -562,7 +582,7 @@ class TextChunks(val parts: List<String>, val starts: IntArray) {
     }
 }
 
-private fun decodeSampled(bytes: ByteArray, maxSide: Int = 2048): ImageBitmap? {
+internal fun decodeSampled(bytes: ByteArray, maxSide: Int = 2048): ImageBitmap? {
     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
     if (opts.outWidth <= 0) return null

@@ -23,6 +23,12 @@ import com.tom_roush.pdfbox.pdmodel.interactive.form.PDRadioButton
 import com.tom_roush.pdfbox.pdmodel.interactive.form.PDSignatureField
 import com.tom_roush.pdfbox.pdmodel.interactive.form.PDTextField
 import com.tom_roush.pdfbox.util.Matrix
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDAcroForm
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDNonTerminalField
 import java.io.File
 import java.util.Calendar
 
@@ -223,11 +229,19 @@ object PdfForms {
         return out
     }
 
-    /** Sets values. A value the field's font cannot show (often Chinese) falls back to letting readers draw it. */
+    /**
+     * Sets values and makes sure every filled field has an up-to-date appearance stream, so PDFium (and
+     * any other viewer) draws the value straight away. A value the field's font cannot draw (often
+     * Chinese) is flattened: drawn as a picture where the field was, and the field removed.
+     */
     fun apply(doc: PDDocument, values: Map<String, String>): List<String> {
         val form = doc.documentCatalog.acroForm ?: return listOf("这个 PDF 没有表单，填写内容未保存。")
         val warnings = ArrayList<String>()
-        var needAppearances = false
+        val flattened = ArrayList<String>()
+        // PdfBox only builds a field's appearance stream in setValue when NeedAppearances is off, so switch
+        // it off while filling and put the form's own setting back afterwards.
+        val needAppearances = form.needAppearances
+        form.needAppearances = false
         for ((name, value) in values) {
             val field: PDField = form.getField(name) ?: continue
             if (field.isReadOnly) continue
@@ -235,13 +249,23 @@ object PdfForms {
                 when (field) {
                     is PDCheckBox -> if (value == "true") field.check() else field.unCheck()
                     is PDRadioButton -> if (value.isNotEmpty()) field.setValue(value)
-                    is PDChoice -> field.setValue(value)
-                    is PDTextField -> try {
+                    is PDChoice -> try {
                         field.setValue(value)
                     } catch (e: Exception) {
-                        // Usually: the form's font has no glyphs for these characters.
-                        field.cosObject.setString(COSName.V, value)
-                        needAppearances = true
+                        if (flattenToPicture(doc, form, field, value, false)) flattened.add(name)
+                    }
+                    is PDTextField -> {
+                        var drawn = false
+                        try {
+                            field.setValue(value)
+                            drawn = true
+                        } catch (e: Exception) {
+                            // Usually: the form's font has no glyphs for these characters.
+                        }
+                        if (!drawn) {
+                            if (flattenToPicture(doc, form, field, value, field.isMultiline)) flattened.add(name)
+                            else warnings.add("字段「" + name + "」没能显示：表单字体不支持这些字符。")
+                        }
                     }
                     else -> Unit
                 }
@@ -249,10 +273,110 @@ object PdfForms {
                 warnings.add("字段「" + name + "」没能填写：" + (e.message ?: e.javaClass.simpleName))
             }
         }
-        if (needAppearances) {
-            form.needAppearances = true
-            warnings.add("部分字段含有表单字体不支持的字符（例如中文），已保存内容，但需要由打开文件的阅读器自行显示；本应用里可能看不到这些字。")
+        form.needAppearances = needAppearances
+        if (flattened.isNotEmpty()) {
+            warnings.add("含中文等表单字体不支持的字符的字段（" + flattened.joinToString("、") + "）已固化成图片显示，之后不能再编辑这些字段。")
         }
         return warnings
+    }
+
+    private fun pageOf(doc: PDDocument, widget: com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationWidget): PDPage? {
+        widget.page?.let { return it }
+        for (p in doc.pages) if (p.annotations.any { it.cosObject === widget.cosObject }) return p
+        return null
+    }
+
+    private fun fontSizeOf(field: PDField, heightPt: Float): Float {
+        val da = (field as? com.tom_roush.pdfbox.pdmodel.interactive.form.PDVariableText)?.defaultAppearance.orEmpty()
+        val size = Regex("""([0-9.]+)\s+Tf""").find(da)?.groupValues?.get(1)?.toFloatOrNull()
+        return (size?.takeIf { it > 0f } ?: (heightPt * 0.6f)).coerceIn(5f, 24f)
+    }
+
+    /** Draws [text] where the field's widgets are and removes the field. Returns false when nothing could be drawn. */
+    private fun flattenToPicture(doc: PDDocument, form: PDAcroForm, field: PDField, text: String, multiline: Boolean): Boolean {
+        var drawn = false
+        for (w in field.widgets) {
+            val page = pageOf(doc, w) ?: continue
+            val rect = w.rectangle ?: continue
+            if (rect.width < 2f || rect.height < 2f) continue
+            val box = PdfWriter.pageBox(page)
+            val bmp = FieldText.render(text, rect.width, rect.height, fontSizeOf(field, rect.height), multiline)
+            val a = PageGeometry.toDisplay(box, UPoint(rect.lowerLeftX, rect.upperRightY))
+            val b = PageGeometry.toDisplay(box, UPoint(rect.upperRightX, rect.lowerLeftY))
+            val nr = NRect(minOf(a.x, b.x), minOf(a.y, b.y), maxOf(a.x, b.x), maxOf(a.y, b.y))
+            val m = PageGeometry.imageMatrix(box, nr)
+            val image = LosslessFactory.createFromImage(doc, bmp)
+            PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
+                cs.drawImage(image, Matrix(m[0], m[1], m[2], m[3], m[4], m[5]))
+            }
+            val annots = page.annotations
+            val i = annots.indexOfFirst { it.cosObject === w.cosObject }
+            if (i >= 0) {
+                annots.removeAt(i)
+                page.annotations = annots
+            }
+            drawn = true
+        }
+        if (drawn) removeField(form, field)
+        return drawn
+    }
+
+    private fun removeField(form: PDAcroForm, field: PDField) {
+        val parent = field.parent
+        if (parent == null) {
+            form.fields = form.fields.filter { it.cosObject !== field.cosObject }
+        } else if (parent is PDNonTerminalField) {
+            parent.children = parent.children.filter { it.cosObject !== field.cosObject }
+        }
+    }
+}
+
+/** Text as a transparent picture, for flattening a form value the form's own font cannot draw. */
+object FieldText {
+    private const val SCALE = 4f
+
+    fun render(text: String, widthPt: Float, heightPt: Float, sizePt: Float, multiline: Boolean): Bitmap {
+        val w = (widthPt * SCALE).toInt().coerceIn(8, 4000)
+        val h = (heightPt * SCALE).toInt().coerceIn(8, 4000)
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(Color.TRANSPARENT)
+        val canvas = Canvas(bmp)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.color = Color.BLACK
+        val pad = 2f * SCALE
+        var size = sizePt * SCALE
+        paint.textSize = size
+        if (!multiline) {
+            val line = text.replace('\n', ' ')
+            val avail = w - 2 * pad
+            val need = paint.measureText(line)
+            if (need > avail && need > 0f) {
+                size = (size * avail / need).coerceAtLeast(4f * SCALE)
+                paint.textSize = size
+            }
+            val fm = paint.fontMetrics
+            val baseline = (h - (fm.ascent + fm.descent)) / 2f
+            canvas.drawText(line, pad, baseline, paint)
+        } else {
+            val fm = paint.fontMetrics
+            val lineH = (fm.descent - fm.ascent) * 1.1f
+            var y = pad - fm.ascent
+            for (paragraph in text.split('\n')) {
+                var cur = ""
+                for (ch in paragraph) {
+                    if (paint.measureText(cur + ch) > w - 2 * pad && cur.isNotEmpty()) {
+                        canvas.drawText(cur, pad, y, paint)
+                        y += lineH
+                        cur = ch.toString()
+                    } else {
+                        cur += ch
+                    }
+                }
+                canvas.drawText(cur, pad, y, paint)
+                y += lineH
+                if (y > h) break
+            }
+        }
+        return bmp
     }
 }

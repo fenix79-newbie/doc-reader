@@ -10,6 +10,9 @@ import io.legere.pdfiumandroid.PdfiumCore
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
@@ -41,6 +44,8 @@ class PdfSession private constructor(
     private var closed = false
 
     suspend fun <T> onPdf(block: () -> T): T = withContext(pdfThread) {
+        // A request that was cancelled while it waited (the user pinched or scrolled on) never runs.
+        ensureActive()
         check(!closed) { "closed" }
         block()
     }
@@ -157,11 +162,17 @@ class PdfSession private constructor(
         return rect.takeIf { it.width > 0f || it.height > 0f }
     }
 
+    /**
+     * Marks the session closed at once and closes the native document on the PDF thread, after any
+     * render that is already running, so a reload never frees a document PDFium is still drawing.
+     */
     override fun close() {
         if (closed) return
         closed = true
-        runCatching { doc.close() }
-        runCatching { pfd.close() }
+        CoroutineScope(pdfThread).launch {
+            runCatching { doc.close() }
+            runCatching { pfd.close() }
+        }
     }
 
     companion object {

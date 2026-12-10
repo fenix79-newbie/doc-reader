@@ -13,7 +13,10 @@ import androidx.compose.runtime.setValue
 import my.fenix.docreader.pdf.MarkColors
 import my.fenix.docreader.pdf.NPoint
 import my.fenix.docreader.pdf.PdfMark
+import my.fenix.docreader.pdf.LiveZoom
 import my.fenix.docreader.pdf.PdfSession
+import my.fenix.docreader.pdf.PxRect
+import my.fenix.docreader.pdf.RenderPlan
 import my.fenix.docreader.pdf.SearchHit
 
 enum class Tool(val label: String) {
@@ -27,7 +30,18 @@ enum class Tool(val label: String) {
 }
 
 /** Everything the PDF screen keeps while a document is open. The password stays inside [session]. */
-class PdfViewState(val session: PdfSession) {
+class PdfViewState(initial: PdfSession, cacheBytes: Int = RenderPlan.cacheBytes(Runtime.getRuntime().maxMemory(), false)) {
+    /** Replaced after a save so the viewer shows the saved file. */
+    var session by mutableStateOf(initial)
+
+    /** Bumped whenever the document behind [session] changes; pages re-render but keep showing the old bitmap meanwhile. */
+    var epoch by mutableIntStateOf(0)
+
+    /** Pinch in progress: the page layer is only scaled/moved on the GPU until the zoom is committed. */
+    var liveScale by mutableFloatStateOf(1f)
+    var liveTx by mutableFloatStateOf(0f)
+    var liveTy by mutableFloatStateOf(0f)
+
     val list = LazyListState()
     var zoom by mutableFloatStateOf(1f)
     var xOffset by mutableFloatStateOf(0f)
@@ -61,9 +75,7 @@ class PdfViewState(val session: PdfSession) {
     val pageCount: Int get() = session.pageCount
 
     /** Rendered base pages. Sized by bytes; about a quarter of the heap at most. */
-    val cache: LruCache<String, Bitmap> = object : LruCache<String, Bitmap>(
-        (Runtime.getRuntime().maxMemory() / 4).coerceAtMost(160L * 1024 * 1024).toInt(),
-    ) {
+    val cache: LruCache<String, Bitmap> = object : LruCache<String, Bitmap>(cacheBytes) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
@@ -98,4 +110,26 @@ class PdfViewState(val session: PdfSession) {
     }
 
     fun clearCache() = cache.evictAll()
+
+    /** Turns the live (GPU-only) pinch into a real zoom change. One layout pass instead of one per finger move. */
+    fun commitLive() {
+        if (liveScale == 1f && liveTx == 0f && liveTy == 0f) return
+        val c = RenderPlan.commit(zoom, LiveZoom(liveScale, liveTx, liveTy), xOffset, list.firstVisibleItemScrollOffset.toFloat(), viewportW)
+        liveScale = 1f
+        liveTx = 0f
+        liveTy = 0f
+        zoom = c.zoom
+        xOffset = c.xOffset
+        if (c.scrollDy != 0f) list.dispatchRawDelta(c.scrollDy)
+    }
+
+    /** The part of [page] on screen, in pixels of the page at the current zoom, rounded out to a grid. */
+    fun visibleRect(page: Int): PxRect? {
+        val info = list.layoutInfo
+        val item = info.visibleItemsInfo.firstOrNull { it.index == page } ?: return null
+        val pageW = pageWidthPx().toInt()
+        val top = maxOf(0, -item.offset).toFloat()
+        val bottom = minOf(item.size, viewportH - item.offset).toFloat()
+        return RenderPlan.quantize(xOffset, top, xOffset + viewportW, bottom, pageW, item.size)
+    }
 }

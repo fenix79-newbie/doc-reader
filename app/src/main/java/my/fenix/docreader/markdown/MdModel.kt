@@ -61,6 +61,21 @@ sealed class MdBlock {
 }
 
 object MdModel {
+    /** Every image source in the document, nested blocks included, in order. */
+    fun imageSources(blocks: List<MdBlock>): List<String> {
+        val out = ArrayList<String>()
+        fun walk(list: List<MdBlock>) {
+            for (b in list) when (b) {
+                is MdBlock.ImageBlock -> out.add(b.src)
+                is MdBlock.ListItem -> walk(b.blocks)
+                is MdBlock.Quote -> walk(b.blocks)
+                else -> Unit
+            }
+        }
+        walk(blocks)
+        return out
+    }
+
     private val parser: Parser by lazy {
         Parser.builder()
             .extensions(

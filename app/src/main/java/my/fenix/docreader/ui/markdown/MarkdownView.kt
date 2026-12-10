@@ -28,6 +28,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -51,8 +53,18 @@ import my.fenix.docreader.markdown.MdBlock
 import my.fenix.docreader.markdown.MdSpan
 import my.fenix.docreader.ui.PaperColors
 
-/** Resolves an image source; returns null when it cannot be shown (remote, missing, no folder access). */
-typealias MdImageLoader = suspend (src: String) -> ImageBitmap?
+/** What loading one markdown image gave. */
+sealed class MdImageResult {
+    class Loaded(val bitmap: ImageBitmap) : MdImageResult()
+    /** http(s) image: never fetched, the app only goes online for its update check. */
+    object Remote : MdImageResult()
+    /** No folder has been granted yet. */
+    object NoAccess : MdImageResult()
+    class NotFound(val path: String) : MdImageResult()
+    class Failed(val reason: String) : MdImageResult()
+}
+
+typealias MdImageLoader = suspend (src: String) -> MdImageResult
 
 @Composable
 fun MarkdownView(
@@ -64,11 +76,15 @@ fun MarkdownView(
     onLink: (String) -> Unit,
     onImageMissing: (String) -> Unit,
     modifier: Modifier = Modifier,
+    /** Change this to make every image load again (for example after a folder was granted). */
+    reloadKey: Any = Unit,
 ) {
+    val imageLoader by rememberUpdatedState(loadImage)
+    val loader: MdImageLoader = remember { { src -> imageLoader(src) } }
     SelectionContainer(modifier) {
         LazyColumn(state = state, modifier = Modifier.fillMaxWidth().background(colors.background), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
             itemsIndexed(blocks) { _, block ->
-                Block(block, colors, fontSize, loadImage, onLink, onImageMissing)
+                Block(block, colors, fontSize, loader, reloadKey, onLink, onImageMissing)
                 Spacer(Modifier.height(10.dp))
             }
         }
@@ -108,6 +124,7 @@ private fun Block(
     colors: PaperColors,
     fontSize: Float,
     loadImage: MdImageLoader,
+    reloadKey: Any,
     onLink: (String) -> Unit,
     onImageMissing: (String) -> Unit,
 ) {
@@ -132,13 +149,13 @@ private fun Block(
             }
             Text(marker, style = base, modifier = Modifier.width(if (marker.length > 2) 36.dp else 22.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                block.blocks.forEach { Block(it, colors, fontSize, loadImage, onLink, onImageMissing) }
+                block.blocks.forEach { Block(it, colors, fontSize, loadImage, reloadKey, onLink, onImageMissing) }
             }
         }
         is MdBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
             Box(Modifier.width(4.dp).fillMaxHeight().background(colors.border))
             Column(Modifier.padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                block.blocks.forEach { Block(it, colors.copy(text = colors.muted), fontSize, loadImage, onLink, onImageMissing) }
+                block.blocks.forEach { Block(it, colors.copy(text = colors.muted), fontSize, loadImage, reloadKey, onLink, onImageMissing) }
             }
         }
         is MdBlock.CodeBlock -> Box(
@@ -149,7 +166,7 @@ private fun Block(
         MdBlock.Rule -> HorizontalDivider(color = colors.border, thickness = 2.dp)
         is MdBlock.Html -> Text(block.raw, style = base.copy(fontFamily = FontFamily.Monospace, color = colors.muted, fontSize = (fontSize * 0.85f).sp))
         is MdBlock.Table -> MdTable(block, colors, fontSize, onLink)
-        is MdBlock.ImageBlock -> MdImage(block, colors, fontSize, loadImage, onImageMissing)
+        is MdBlock.ImageBlock -> MdImage(block, colors, fontSize, loadImage, reloadKey, onImageMissing)
     }
 }
 
@@ -186,39 +203,55 @@ private fun MdTable(t: MdBlock.Table, colors: PaperColors, fontSize: Float, onLi
 }
 
 @Composable
-private fun MdImage(b: MdBlock.ImageBlock, colors: PaperColors, fontSize: Float, loadImage: MdImageLoader, onImageMissing: (String) -> Unit) {
-    val image by produceState<ImageBitmap?>(null, b.src) {
-        value = withContext(Dispatchers.IO) { runCatching { loadImage(b.src) }.getOrNull() }
+private fun MdImage(b: MdBlock.ImageBlock, colors: PaperColors, fontSize: Float, loadImage: MdImageLoader, reloadKey: Any, onImageMissing: (String) -> Unit) {
+    // Keyed on the source AND the reload key: granting a folder must make already shown placeholders load.
+    val result by produceState<MdImageResult?>(null, b.src, reloadKey) {
+        value = null
+        value = withContext(Dispatchers.IO) {
+            try {
+                loadImage(b.src)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                MdImageResult.Failed(e.message ?: e.javaClass.simpleName)
+            }
+        }
     }
-    val img = image
-    if (img != null) {
-        Image(
-            img,
+    when (val r = result) {
+        is MdImageResult.Loaded -> Image(
+            r.bitmap,
             contentDescription = b.alt,
             contentScale = ContentScale.FillWidth,
             modifier = Modifier.fillMaxWidth().heightIn(max = 1200.dp),
         )
-    } else {
-        Box(
-            Modifier.fillMaxWidth().border(1.dp, colors.border, RoundedCornerShape(6.dp)).padding(10.dp),
-        ) {
-            Text(
-                buildAnnotatedString {
-                    append("🖼 ")
-                    append(b.alt.ifBlank { "图片" })
-                    append("\n")
-                    withStyle(SpanStyle(color = colors.muted, fontSize = (fontSize * 0.8f).sp)) {
-                        append(b.src)
+        null -> Box(Modifier.fillMaxWidth().heightIn(min = 48.dp)) // still loading
+        else -> {
+            val hint = when (r) {
+                is MdImageResult.Remote -> "网络图片不加载（本应用只在检查更新时联网）。"
+                is MdImageResult.NoAccess -> "点这里，授权文档所在文件夹后显示本地图片。"
+                is MdImageResult.NotFound -> "在已授权的文件夹里找不到「" + r.path + "」。点这里重新选择文档所在的文件夹。"
+                is MdImageResult.Failed -> "图片无法显示：" + r.reason
+                else -> ""
+            }
+            val tappable = r is MdImageResult.NoAccess || r is MdImageResult.NotFound
+            Box(
+                Modifier.fillMaxWidth().border(1.dp, colors.border, RoundedCornerShape(6.dp)).padding(10.dp),
+            ) {
+                Text(
+                    buildAnnotatedString {
+                        append("🖼 ")
+                        append(b.alt.ifBlank { "图片" })
                         append("\n")
-                        append(
-                            if (my.fenix.docreader.markdown.MdModel.isRemote(b.src)) "网络图片不加载（本应用只在检查更新时联网）。"
-                            else "点这里授权文档所在文件夹后显示本地图片。",
-                        )
-                    }
-                },
-                style = TextStyle(color = colors.text, fontSize = (fontSize * 0.9f).sp),
-                modifier = if (my.fenix.docreader.markdown.MdModel.isRemote(b.src)) Modifier else Modifier.clickableNoRipple { onImageMissing(b.src) },
-            )
+                        withStyle(SpanStyle(color = colors.muted, fontSize = (fontSize * 0.8f).sp)) {
+                            append(b.src.take(200))
+                            append("\n")
+                            append(hint)
+                        }
+                    },
+                    style = TextStyle(color = colors.text, fontSize = (fontSize * 0.9f).sp),
+                    modifier = if (tappable) Modifier.clickableNoRipple { onImageMissing(b.src) } else Modifier,
+                )
+            }
         }
     }
 }

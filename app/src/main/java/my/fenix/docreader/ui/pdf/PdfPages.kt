@@ -59,7 +59,18 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import my.fenix.docreader.pdf.LiveZoom
+import my.fenix.docreader.pdf.RenderPlan
+import my.fenix.docreader.pdf.TileSpec
 import kotlinx.coroutines.launch
 import my.fenix.docreader.data.ReadingMode
 import my.fenix.docreader.pdf.LineRects
@@ -142,15 +153,22 @@ fun PdfPages(
             old - state.xOffset
         }
 
-        fun zoomBy(factor: Float, centroid: Offset, pan: Offset) {
-            val old = state.zoom
-            val new = (old * factor).coerceIn(1f, 6f)
-            val ratio = new / old
-            val first = state.list.firstVisibleItemScrollOffset
-            state.zoom = new
-            state.xOffset = ((state.xOffset + centroid.x) * ratio - centroid.x - pan.x).coerceIn(0f, state.maxX())
-            val dy = (first + centroid.y) * (ratio - 1f) - pan.y
-            if (dy != 0f) state.list.dispatchRawDelta(dy)
+        // Zoom animation (double tap) and the running one, so a new touch can stop it.
+        val zoomAnim = remember { arrayOfNulls<Job>(1) }
+
+        /** Animates the GPU-only live scale to [ratio] about [at], then commits it once. */
+        fun animateZoom(ratio: Float, at: Offset) {
+            zoomAnim[0]?.cancel()
+            val target = RenderPlan.clampLive(state.zoom, ratio)
+            zoomAnim[0] = scope.launch {
+                val a = Animatable(1f)
+                a.animateTo(target, tween(220)) {
+                    state.liveScale = value
+                    state.liveTx = at.x * (1f - value)
+                    state.liveTy = at.y * (1f - value)
+                }
+                state.commitLive()
+            }
         }
 
         Box(
@@ -160,52 +178,84 @@ fun PdfPages(
                     // Two fingers: zoom and pan, in every tool, before the pages see the touches.
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        zoomAnim[0]?.cancel()
+                        state.commitLive()
+                        var zooming = false
+                        var multi = false
                         do {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             val pressed = event.changes.count { it.pressed }
                             if (pressed >= 2) {
+                                multi = true
                                 val z = event.calculateZoom()
                                 val pan = event.calculatePan()
-                                val c = event.calculateCentroid(useCurrent = true)
                                 if (z != 1f || pan != Offset.Zero) {
-                                    if (z != 1f) zoomBy(z, c, Offset.Zero)
-                                    if (pan != Offset.Zero) {
+                                    if (zooming || abs(z - 1f) > 0.004f) {
+                                        zooming = true
+                                        val cur = event.calculateCentroid(useCurrent = true)
+                                        val prev = event.calculateCentroid(useCurrent = false)
+                                        val u = RenderPlan.updateLive(
+                                            state.zoom, LiveZoom(state.liveScale, state.liveTx, state.liveTy),
+                                            z, prev.x, prev.y, cur.x, cur.y,
+                                        )
+                                        state.liveScale = u.scale
+                                        state.liveTx = u.tx
+                                        state.liveTy = u.ty
+                                        if (RenderPlan.shouldCommitMidGesture(u.scale)) state.commitLive()
+                                    } else if (pan != Offset.Zero) {
                                         state.xOffset = (state.xOffset - pan.x).coerceIn(0f, state.maxX())
                                         state.list.dispatchRawDelta(-pan.y)
                                     }
                                 }
                                 event.changes.forEach { it.consume() }
+                            } else if (multi) {
+                                // One finger left: settle the zoom now.
+                                multi = false
+                                state.commitLive()
                             }
                         } while (event.changes.any { it.pressed })
+                        state.commitLive()
                     }
                 }
                 .pointerInput(Unit) {
                     detectTapGestures(onDoubleTap = { pos ->
-                        if (state.tool == Tool.NONE) {
-                            val target = if (state.zoom > 1.2f) 1f else 2.5f
-                            zoomBy(target / state.zoom, pos, Offset.Zero)
-                        }
+                        if (state.tool == Tool.NONE) animateZoom(RenderPlan.doubleTapTarget(state.zoom) / state.zoom, pos)
                     })
                 }
                 .scrollable(hScroll, Orientation.Horizontal, enabled = state.zoom > 1.01f),
         ) {
             val pageWdp = with(density) { state.pageWidthPx().toDp() }
-            LazyColumn(
-                state = state.list,
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .wrapContentWidth(Alignment.Start, unbounded = true)
-                    .requiredWidth(pageWdp)
-                    .offset { IntOffset(-state.xOffset.roundToInt(), 0) },
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        transformOrigin = TransformOrigin(0f, 0f)
+                        scaleX = state.liveScale
+                        scaleY = state.liveScale
+                        translationX = state.liveTx
+                        translationY = state.liveTy
+                    },
             ) {
-                items(state.pageCount, key = { it }) { page ->
-                    PageView(state, page, filter, onLink, onTextSelected)
+                LazyColumn(
+                    state = state.list,
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .wrapContentWidth(Alignment.Start, unbounded = true)
+                        .requiredWidth(pageWdp)
+                        .offset { IntOffset(-state.xOffset.roundToInt(), 0) },
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(state.pageCount, key = { it }) { page ->
+                        PageView(state, page, filter, onLink, onTextSelected)
+                    }
                 }
             }
         }
     }
 }
+
+/** A sharp render of part of a page, remembered with the page size it was made for so it can be drawn at any later zoom. */
+private class Tile(val spec: TileSpec, val pageHAtRender: Int, val bitmap: Bitmap, val epoch: Int)
 
 @Composable
 private fun PageView(
@@ -217,37 +267,52 @@ private fun PageView(
 ) {
     val density = LocalDensity.current
     val session = state.session
+    val epoch = state.epoch
     val wPx = state.pageWidthPx()
     val hPx = state.pageHeightPx(page)
-    val baseW = state.viewportW.coerceIn(200, 1600)
+    val baseW = RenderPlan.baseWidth(state.viewportW)
     val baseH = (baseW / session.aspect[page].coerceAtLeast(0.05f)).roundToInt().coerceIn(1, 8000)
-    val key = "$page@$baseW"
-    val base by produceState<Bitmap?>(state.cache.get(key), key) {
-        if (value == null) {
-            value = runCatching { session.render(page, baseW, baseH) }.getOrNull()?.also { state.cache.put(key, it) }
+    val key = "$page@$baseW@$epoch"
+
+    // The page bitmap is kept (not reset) when the key changes, so a reload or resize never flashes blank.
+    var base by remember(page) { mutableStateOf(state.cache.get(key)) }
+    LaunchedEffect(key, session) {
+        val cached = state.cache.get(key)
+        if (cached != null) {
+            base = cached
+        } else {
+            val bmp = runCatching { session.render(page, baseW, baseH) }.getOrNull()
+            if (bmp != null) {
+                state.cache.put(key, bmp)
+                base = bmp
+            }
         }
     }
-    // Sharp tile for the visible part when zoomed in.
-    var visible by remember { mutableStateOf<Rect?>(null) }
-    var tile by remember { mutableStateOf<Pair<Rect, Bitmap>?>(null) }
-    val zoom = state.zoom
-    LaunchedEffect(zoom, visible?.let { (it.left / 32).roundToInt() * 1000 + (it.top / 32).roundToInt() }) {
-        val v = visible
-        if (zoom <= 1.05f || v == null || v.width < 2f || v.height < 2f) {
-            tile = null
-            return@LaunchedEffect
-        }
-        if (tile?.first?.let { abs(it.width - v.width) < 1 && it.left == v.left && it.top == v.top } == true) return@LaunchedEffect
-        delay(160)
-        val left = v.left.roundToInt().coerceAtLeast(0)
-        val top = v.top.roundToInt().coerceAtLeast(0)
-        val w = v.width.roundToInt().coerceAtMost(wPx.roundToInt() - left).coerceAtLeast(1)
-        val h = v.height.roundToInt().coerceAtMost(hPx.roundToInt() - top).coerceAtLeast(1)
-        if (w.toLong() * h > 12_000_000L) return@LaunchedEffect
-        val bmp = runCatching { session.renderRegion(page, wPx.roundToInt(), hPx.roundToInt(), left, top, w, h) }.getOrNull()
-        if (bmp != null && state.zoom == zoom) tile = Rect(left.toFloat(), top.toFloat(), (left + w).toFloat(), (top + h).toFloat()) to bmp
+
+    // Sharp tile for what is on screen when zoomed in. Requests are debounced, stale ones cancelled, and
+    // the previous tile stays on screen (scaled to fit) until the new one is ready.
+    var tile by remember(page) { mutableStateOf<Tile?>(null) }
+    LaunchedEffect(page, epoch, session) {
+        snapshotFlow { state.zoom to state.visibleRect(page) }
+            .distinctUntilChanged()
+            .collectLatest { (zoom, visible) ->
+                if (zoom <= 1.05f || visible == null) {
+                    tile = null
+                    return@collectLatest
+                }
+                val pageW = state.pageWidthPx().roundToInt()
+                val pageH = state.pageHeightPx(page).roundToInt()
+                val current = tile
+                if (current != null && current.spec.pageW == pageW && current.epoch == epoch && !RenderPlan.needsNewTile(current.spec, visible, pageW)) {
+                    return@collectLatest
+                }
+                delay(if (current == null) 50L else 120L)
+                val r = RenderPlan.tileRect(visible, pageW, pageH)
+                val bmp = runCatching { session.renderRegion(page, pageW, pageH, r.left, r.top, r.width, r.height) }.getOrNull() ?: return@collectLatest
+                tile = Tile(TileSpec(r, pageW), pageH, bmp, epoch)
+            }
     }
-    val links by produceState<List<PageLink>>(emptyList(), page) {
+    val links by produceState<List<PageLink>>(emptyList(), page, session) {
         value = runCatching { session.links(page) }.getOrDefault(emptyList())
     }
 
@@ -256,25 +321,24 @@ private fun PageView(
     Box(
         Modifier
             .size(wDp, hDp)
-            .background(Color.White)
-            .onGloballyPositioned { c ->
-                val bounds = c.boundsInRoot()
-                val pos = c.positionInRoot()
-                val r = Rect(bounds.left - pos.x, bounds.top - pos.y, bounds.right - pos.x, bounds.bottom - pos.y)
-                if (r != visible) visible = r
-            },
+            .background(Color.White),
     ) {
         base?.let { Image(it.asImageBitmap(), contentDescription = "第 " + (page + 1) + " 页", contentScale = ContentScale.FillBounds, colorFilter = filter, modifier = Modifier.fillMaxSize()) }
-        tile?.let { (r, bmp) ->
-            if (zoom > 1.05f) {
+        tile?.let { t ->
+            if (state.zoom > 1.05f) {
+                val s = t.spec
+                val left = s.rect.left.toFloat() / s.pageW * wPx
+                val top = s.rect.top.toFloat() / t.pageHAtRender.coerceAtLeast(1) * hPx
+                val w = s.rect.width.toFloat() / s.pageW * wPx
+                val h = s.rect.height.toFloat() / t.pageHAtRender.coerceAtLeast(1) * hPx
                 Image(
-                    bmp.asImageBitmap(),
+                    t.bitmap.asImageBitmap(),
                     contentDescription = null,
                     contentScale = ContentScale.FillBounds,
                     colorFilter = filter,
                     modifier = Modifier
-                        .offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }
-                        .size(with(density) { r.width.toDp() }, with(density) { r.height.toDp() }),
+                        .offset { IntOffset(left.roundToInt(), top.roundToInt()) }
+                        .size(with(density) { w.toDp() }, with(density) { h.toDp() }),
                 )
             }
         }
