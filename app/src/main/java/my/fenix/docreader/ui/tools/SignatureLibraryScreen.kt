@@ -67,7 +67,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import my.fenix.docreader.data.appGraph
+import my.fenix.docreader.appGraph
 import my.fenix.docreader.ui.ConfirmDialog
 import my.fenix.docreader.ui.PasswordDialog
 import java.io.File

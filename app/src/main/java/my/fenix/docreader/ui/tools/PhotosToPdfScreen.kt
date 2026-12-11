@@ -83,7 +83,7 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import my.fenix.docreader.data.appGraph
+import my.fenix.docreader.appGraph
 import my.fenix.docreader.pdf.ImagesToPdf
 import my.fenix.docreader.pdf.PhotoPageSize
 import my.fenix.docreader.photo.PhotoBitmaps

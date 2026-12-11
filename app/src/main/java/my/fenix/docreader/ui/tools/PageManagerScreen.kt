@@ -81,7 +81,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import my.fenix.docreader.data.appGraph
+import my.fenix.docreader.appGraph
 import my.fenix.docreader.data.DocRef
 import my.fenix.docreader.pdf.PageEdit
 import my.fenix.docreader.pdf.PageOps
