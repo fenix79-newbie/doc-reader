@@ -113,6 +113,7 @@ import my.fenix.docreader.ui.OpenLinkDialog
 import my.fenix.docreader.ui.PaperColors
 import my.fenix.docreader.ui.paperColors
 import kotlin.math.roundToInt
+import androidx.compose.ui.graphics.asAndroidBitmap
 
 /** Loads a package from the cache copy of a document and closes it when the screen leaves. */
 @Composable
@@ -158,6 +159,8 @@ private fun OfficeScaffold(
     onMode: (ReadingMode) -> Unit,
     onZoom: ((Float) -> Unit)?,
     onClose: () -> Unit,
+    snackbar: androidx.compose.material3.SnackbarHostState? = null,
+    extraMenu: (@Composable (close: () -> Unit) -> Unit)? = null,
     content: @Composable (PaperColors) -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
@@ -180,6 +183,10 @@ private fun OfficeScaffold(
                     }
                     IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "更多") }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        if (extraMenu != null) {
+                            extraMenu { menu = false }
+                            HorizontalDivider()
+                        }
                         ReadingMode.entries.forEach { m ->
                             DropdownMenuItem(
                                 text = { Text((if (m == mode) "✓ " else "    ") + m.label + "模式") },
@@ -190,6 +197,7 @@ private fun OfficeScaffold(
                 },
             )
         },
+        snackbarHost = { if (snackbar != null) androidx.compose.material3.SnackbarHost(snackbar) },
     ) { pad ->
         Box(Modifier.fillMaxSize().padding(pad).background(colors.background)) { content(colors) }
     }
@@ -257,11 +265,22 @@ fun DocxScreen(ref: DocRef, onClose: () -> Unit) {
     val (pkg, doc, error) = rememberOffice(ref, "docx") { DocxParser.parse(it) }
     val state = rememberLazyListState()
     RememberListPosition(ref, state, doc != null)
+    val snackbar = remember { androidx.compose.material3.SnackbarHostState() }
+    val exportPdf = my.fenix.docreader.ui.export.rememberPdfExport(
+        suggestedName = ref.name,
+        blocks = { doc?.let { my.fenix.docreader.export.ExportModel.fromDocx(it.blocks) } ?: emptyList() },
+        imageLoader = { part -> pkg?.let { p -> OfficeImages.load(p, part, 2000)?.let { it.asAndroidBitmap() } } },
+        snackbar = snackbar,
+    )
     OfficeScaffold(
         ref, if (doc?.truncated == true) "内容太多，只显示了前面一部分" else null, mode,
         onMode = { mode = it; graph.settings.readingMode = it },
         onZoom = { f -> size = (size * f).coerceIn(10f, 36f); graph.settings.textSizeSp = size },
         onClose = onClose,
+        snackbar = snackbar,
+        extraMenu = { close ->
+            DropdownMenuItem(text = { Text("导出为 PDF…") }, enabled = doc != null, onClick = { close(); exportPdf() })
+        },
     ) { colors ->
         when {
             error != null -> ErrorView(error, onBack = onClose)
