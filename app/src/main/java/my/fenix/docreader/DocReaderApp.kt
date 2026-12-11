@@ -12,6 +12,8 @@ class DocReaderApp : Application() {
         super.onCreate()
         // PdfBox needs this for its bundled fonts and glyph lists before any save.
         PDFBoxResourceLoader.init(applicationContext)
+        // Bundled Chinese font for form fields (Noto Sans SC subset, SIL OFL 1.1).
+        my.fenix.docreader.pdf.CjkFont.source = my.fenix.docreader.pdf.CjkFontSource { assets.open("fonts/NotoSansSC-Subset.ttf") }
         Thread { runCatching { graph.files.cleanStaleCache() } }.start()
     }
 }
