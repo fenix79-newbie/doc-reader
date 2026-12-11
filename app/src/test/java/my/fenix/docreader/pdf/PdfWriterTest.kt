@@ -140,9 +140,15 @@ class PdfWriterTest {
         PDDocument.load(out).use { assertFalse(it.isEncrypted) }
     }
 
-    @Test fun chineseFormIsFlattenedToAPicture() {
+    @Test fun chineseFormWithoutCjkFontIsFlattenedToAPicture() {
         val out = File(dir, "zh.pdf")
-        val r = PdfWriter.save(source(), null, emptyList(), mapOf("name" to "张三"), SaveOptions(true), out)
+        val saved = CjkFont.source
+        CjkFont.source = null
+        val r = try {
+            PdfWriter.save(source(), null, emptyList(), mapOf("name" to "张三"), SaveOptions(true), out)
+        } finally {
+            CjkFont.source = saved
+        }
         assertTrue(r.warnings.toString(), r.warnings.any { it.contains("固化") })
         PDDocument.load(out).use {
             assertEquals(null, it.documentCatalog.acroForm.getField("name"))

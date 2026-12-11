@@ -1,5 +1,7 @@
 package my.fenix.docreader.ui
 
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.heightIn
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
@@ -191,9 +193,27 @@ fun AboutScreen(onBack: () -> Unit) {
                         "PdfiumAndroidKt io.legere:pdfiumandroid（Apache-2.0）",
                         "PdfBox-Android com.tom-roush:pdfbox-android（Apache-2.0）— 标注、签名、表单、保存",
                         "commonmark-java（BSD-2-Clause）— Markdown",
+                        "Noto Sans SC 思源黑体子集（SIL OFL 1.1）— PDF 表单中文字体",
                         "AndroidX / Jetpack Compose / Kotlin（Apache-2.0）",
                         "本应用以 GPL-3.0-only 发布。",
                     ).forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                    var showOfl by remember { mutableStateOf(false) }
+                    TextButton(onClick = { showOfl = true }) { Text("查看 Noto Sans SC 字体许可证（OFL 1.1）") }
+                    if (showOfl) {
+                        val ofl = remember { runCatching { context.assets.open("licenses/OFL-NotoSansSC.txt").bufferedReader().use { it.readText() } }.getOrDefault("无法读取许可证文件。") }
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = { showOfl = false },
+                            title = { Text("SIL Open Font License 1.1") },
+                            text = {
+                                Text(
+                                    ofl,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.heightIn(max = 420.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                                )
+                            },
+                            confirmButton = { TextButton(onClick = { showOfl = false }) { Text("关闭") } },
+                        )
+                    }
                 }
             }
         }
