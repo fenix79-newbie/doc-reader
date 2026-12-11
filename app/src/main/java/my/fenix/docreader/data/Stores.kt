@@ -96,18 +96,78 @@ class SettingsStore(context: Context) {
 /** Handwritten signatures the user chose to keep. App-private storage only, never shared or uploaded. */
 class SignatureStore(context: Context) {
     private val dir = File(context.filesDir, "signatures").apply { mkdirs() }
+    private val prefs = context.getSharedPreferences("signature_names", Context.MODE_PRIVATE)
 
     fun list(): List<File> = dir.listFiles { f -> f.name.endsWith(".png") }?.sortedByDescending { it.lastModified() }.orEmpty()
 
-    fun save(bitmap: Bitmap): File {
+    fun save(bitmap: Bitmap, name: String? = null): File {
         val f = File(dir, "sig-" + System.currentTimeMillis() + ".png")
         f.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        name?.takeIf { it.isNotBlank() }?.let { rename(f, it) }
         return f
     }
 
+    /** The name the user gave, or a default based on the date it was saved. */
+    fun nameOf(file: File): String = prefs.getString(file.name, null) ?: ("签名 " + java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date(file.lastModified())))
+
+    fun rename(file: File, name: String) {
+        if (file.parentFile != dir) return
+        prefs.edit().putString(file.name, name.trim().take(40)).apply()
+    }
+
     fun delete(file: File) {
-        if (file.parentFile == dir) file.delete()
+        if (file.parentFile == dir) {
+            file.delete()
+            prefs.edit().remove(file.name).apply()
+        }
     }
 
     fun load(file: File): Bitmap? = BitmapFactory.decodeFile(file.absolutePath)
+}
+
+/** Look of the novel / EPUB reader. */
+enum class ReaderTheme(val label: String, val background: Long, val text: Long, val muted: Long) {
+    DAY("白天", 0xFFFFFFFF, 0xFF1E1E1E, 0xFF808080),
+    SEPIA("护眼", 0xFFF4ECD8, 0xFF4A3B2A, 0xFF8A7A65),
+    GREEN("豆沙绿", 0xFFCCE8CF, 0xFF233325, 0xFF5E7560),
+    PAPER("羊皮纸", 0xFFE8DCC0, 0xFF3B2F1E, 0xFF7D6C52),
+    NIGHT("夜间", 0xFF121212, 0xFFB8B8B8, 0xFF707070),
+}
+
+enum class ReaderFont(val label: String) { SYSTEM("系统默认"), SERIF("宋体风格"), SANS("黑体风格"), NOTO("内置思源黑体"), MONO("等宽") }
+
+class ReaderPrefs(context: Context) {
+    private val prefs = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
+
+    var textSize: Float
+        get() = prefs.getFloat("size", 19f)
+        set(v) = prefs.edit().putFloat("size", v.coerceIn(12f, 36f)).apply()
+    var lineSpacing: Float
+        get() = prefs.getFloat("spacing", 1.7f)
+        set(v) = prefs.edit().putFloat("spacing", v.coerceIn(1.1f, 2.6f)).apply()
+    var marginDp: Float
+        get() = prefs.getFloat("margin", 22f)
+        set(v) = prefs.edit().putFloat("margin", v.coerceIn(4f, 56f)).apply()
+    var theme: ReaderTheme
+        get() = runCatching { ReaderTheme.valueOf(prefs.getString("theme", null) ?: "") }.getOrDefault(ReaderTheme.SEPIA)
+        set(v) = prefs.edit().putString("theme", v.name).apply()
+    var font: ReaderFont
+        get() = runCatching { ReaderFont.valueOf(prefs.getString("font", null) ?: "") }.getOrDefault(ReaderFont.SYSTEM)
+        set(v) = prefs.edit().putString("font", v.name).apply()
+    var paged: Boolean
+        get() = prefs.getBoolean("paged", true)
+        set(v) = prefs.edit().putBoolean("paged", v).apply()
+    var indent: Boolean
+        get() = prefs.getBoolean("indent", true)
+        set(v) = prefs.edit().putBoolean("indent", v).apply()
+    var ttsRate: Float
+        get() = prefs.getFloat("tts_rate", 1f)
+        set(v) = prefs.edit().putFloat("tts_rate", v.coerceIn(0.5f, 2.5f)).apply()
+    var ttsPitch: Float
+        get() = prefs.getFloat("tts_pitch", 1f)
+        set(v) = prefs.edit().putFloat("tts_pitch", v.coerceIn(0.5f, 2f)).apply()
+    /** Open txt files with detected chapters in the reader instead of the editor. */
+    var txtAsBook: Boolean
+        get() = prefs.getBoolean("txt_book", true)
+        set(v) = prefs.edit().putBoolean("txt_book", v).apply()
 }

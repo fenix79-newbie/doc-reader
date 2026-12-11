@@ -8,4 +8,5 @@ class AppGraph(context: Context) {
     val recents = RecentStore(app)
     val settings = SettingsStore(app)
     val signatures = SignatureStore(app)
+    val reader = ReaderPrefs(app)
 }

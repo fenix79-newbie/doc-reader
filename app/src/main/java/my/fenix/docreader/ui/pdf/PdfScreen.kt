@@ -56,6 +56,9 @@ import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import my.fenix.docreader.pdf.PdfCrypto
+import my.fenix.docreader.ui.tools.runSave
+import my.fenix.docreader.ui.tools.writeVia
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -129,11 +132,12 @@ private sealed class Pending {
     object Forms : Pending()
     object Save : Pending()
     object Hits : Pending()
+    object AddPassword : Pending()
 }
 
 @OptIn(ExperimentalMaterial3Api::class, FlowPreview::class)
 @Composable
-fun PdfScreen(ref: DocRef, onClose: () -> Unit, onOpenOther: (Uri) -> Unit) {
+fun PdfScreen(ref: DocRef, onClose: () -> Unit, onOpenOther: (Uri) -> Unit, onManagePages: ((DocRef) -> Unit)? = null) {
     val context = LocalContext.current
     val graph = remember { context.appGraph() }
     val scope = rememberCoroutineScope()
@@ -164,6 +168,22 @@ fun PdfScreen(ref: DocRef, onClose: () -> Unit, onOpenOther: (Uri) -> Unit) {
     var saving by remember { mutableStateOf(false) }
     var saveKeep by remember { mutableStateOf(true) }
     var leaveAfterSave by remember { mutableStateOf(false) }
+    // New open password while the save-as picker is up. Memory only, cleared right after use.
+    var newPassword by remember { mutableStateOf<String?>(null) }
+    val cryptoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        val st0 = state
+        val pw = newPassword
+        newPassword = null
+        if (uri == null || st0 == null) return@rememberLauncherForActivityResult
+        val src = st0.session.file
+        val currentPw = st0.session.password
+        scope.runSave(snackbar, "正在处理…", if (pw != null) "已保存加密副本（AES-256）" else "已保存无密码副本", onOpen = { onOpenOther(uri) }) {
+            writeVia(graph, uri) { out ->
+                if (pw != null) PdfCrypto.addPassword(src, currentPw, pw, out)
+                else PdfCrypto.removePassword(src, currentPw ?: "", out)
+            }
+        }
+    }
 
     suspend fun openWith(password: String?) {
         val f = file ?: return
@@ -475,6 +495,19 @@ fun PdfScreen(ref: DocRef, onClose: () -> Unit, onOpenOther: (Uri) -> Unit) {
                                     }
                                 })
                                 DropdownMenuItem(text = { Text("保存 / 另存为…") }, onClick = { menu = false; pending = Pending.Save })
+                                if (onManagePages != null) DropdownMenuItem(text = { Text("页面管理（排序/旋转/删除/提取/拆分）") }, onClick = {
+                                    menu = false
+                                    if (s.dirty) scope.launch { snackbar.showSnackbar("请先保存当前的标注或表单，再管理页面。") } else onManagePages(cur)
+                                })
+                                DropdownMenuItem(text = { Text(if (s.session.password != null) "另存为新密码副本…" else "设置打开密码…") }, onClick = {
+                                    menu = false
+                                    if (s.dirty) scope.launch { snackbar.showSnackbar("请先保存当前的修改，再加密。") } else pending = Pending.AddPassword
+                                })
+                                if (s.session.password != null) DropdownMenuItem(text = { Text("另存为无密码副本…") }, onClick = {
+                                    menu = false
+                                    if (s.dirty) scope.launch { snackbar.showSnackbar("请先保存当前的修改。") }
+                                    else { newPassword = null; cryptoLauncher.launch(my.fenix.docreader.ui.tools.baseName(cur.name) + "-无密码.pdf") }
+                                })
                                 HorizontalDivider()
                                 ReadingMode.entries.forEach { m ->
                                     DropdownMenuItem(
@@ -557,8 +590,17 @@ fun PdfScreen(ref: DocRef, onClose: () -> Unit, onOpenOther: (Uri) -> Unit) {
 
     val st = s
     when (pending) {
+        Pending.AddPassword -> AddPasswordDialog(
+            onDone = { pw ->
+                pending = null
+                newPassword = pw
+                cryptoLauncher.launch(my.fenix.docreader.ui.tools.baseName(cur.name) + "-加密.pdf")
+            },
+            onDismiss = { pending = null },
+        )
         Pending.SignaturePicker -> SignaturePickerDialog(
             saved = remember(pending) { graph.signatures.list() },
+            nameOf = { graph.signatures.nameOf(it) },
             onPick = { f -> pending = null; placeStamp(f, StampKind.SIGNATURE, "签名", null) },
             onDelete = { f -> graph.signatures.delete(f); pending = null; pending = Pending.SignaturePicker },
             onNew = { pending = Pending.SignaturePad },

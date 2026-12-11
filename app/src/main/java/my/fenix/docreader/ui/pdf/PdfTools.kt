@@ -240,6 +240,7 @@ fun SignaturePickerDialog(
     onNew: () -> Unit,
     onImport: () -> Unit,
     onDismiss: () -> Unit,
+    nameOf: (File) -> String = { "" },
 ) {
     var confirmDelete by remember { mutableStateOf<File?>(null) }
     AlertDialog(
@@ -256,12 +257,16 @@ fun SignaturePickerDialog(
                         items(saved, key = { it.absolutePath }) { f ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 val img = remember(f) { android.graphics.BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() }
-                                Box(
-                                    Modifier.weight(1f).height(64.dp).background(Color.White, RoundedCornerShape(6.dp))
-                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
-                                        .clickable { onPick(f) }.padding(4.dp),
-                                ) {
-                                    if (img != null) Image(img, "已保存的签名", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                                Column(Modifier.weight(1f).clickable { onPick(f) }) {
+                                    Box(
+                                        Modifier.fillMaxWidth().height(64.dp).background(Color.White, RoundedCornerShape(6.dp))
+                                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
+                                            .padding(4.dp),
+                                    ) {
+                                        if (img != null) Image(img, "已保存的签名", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                                    }
+                                    val n = nameOf(f)
+                                    if (n.isNotBlank()) Text(n, style = MaterialTheme.typography.labelSmall)
                                 }
                                 IconButton(onClick = { confirmDelete = f }) { Icon(Icons.Filled.Delete, "删除签名") }
                             }
@@ -475,3 +480,39 @@ fun signedName(original: String): String {
 }
 
 fun unusedRectF() = RectF()
+
+/** Asks for a new open password twice. The password is returned once and never stored. */
+@Composable
+fun AddPasswordDialog(onDone: (String) -> Unit, onDismiss: () -> Unit) {
+    var a by remember { mutableStateOf("") }
+    var b by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(false) }
+    val mismatch = b.isNotEmpty() && a != b
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("设置打开密码") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("会另存一份用 AES-256 加密的副本，原文件不变。打开副本需要这个密码。密码不会被保存，忘记了就无法打开，请记牢。", style = MaterialTheme.typography.bodySmall)
+                androidx.compose.material3.OutlinedTextField(
+                    a, { a = it }, singleLine = true, label = { Text("新密码") },
+                    visualTransformation = if (visible) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password, autoCorrectEnabled = false),
+                    supportingText = { if (a.isNotEmpty() && a.length < 6) Text("建议至少 6 位") },
+                )
+                androidx.compose.material3.OutlinedTextField(
+                    b, { b = it }, singleLine = true, label = { Text("再输入一次") }, isError = mismatch,
+                    visualTransformation = if (visible) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password, autoCorrectEnabled = false),
+                    supportingText = { if (mismatch) Text("两次输入不一致") },
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.Checkbox(visible, { visible = it })
+                    Text("显示密码")
+                }
+            }
+        },
+        confirmButton = { TextButton(enabled = a.isNotEmpty() && a == b, onClick = { onDone(a) }) { Text("选择保存位置") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}

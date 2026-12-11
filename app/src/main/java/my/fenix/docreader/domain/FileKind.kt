@@ -9,6 +9,7 @@ enum class FileKind(val label: String) {
     DOCX("Word"),
     XLSX("Excel"),
     PPTX("PowerPoint"),
+    EPUB("EPUB"),
     LEGACY_DOC("旧版 Word (.doc)"),
     LEGACY_XLS("旧版 Excel (.xls)"),
     LEGACY_PPT("旧版 PowerPoint (.ppt)"),
@@ -40,6 +41,7 @@ object FileKinds {
         "docx", "docm", "dotx" -> FileKind.DOCX
         "xlsx", "xlsm", "xltx" -> FileKind.XLSX
         "pptx", "pptm", "ppsx", "potx" -> FileKind.PPTX
+        "epub" -> FileKind.EPUB
         "doc", "dot", "wps" -> FileKind.LEGACY_DOC
         "xls", "xlt", "et" -> FileKind.LEGACY_XLS
         "ppt", "pps", "pot", "dps" -> FileKind.LEGACY_PPT
@@ -50,6 +52,7 @@ object FileKinds {
         val m = mime?.lowercase(Locale.ROOT)?.substringBefore(';')?.trim() ?: return null
         return when {
             m == "application/pdf" -> FileKind.PDF
+            m == "application/epub+zip" -> FileKind.EPUB
             m == "text/markdown" || m == "text/x-markdown" -> FileKind.MARKDOWN
             m.endsWith("wordprocessingml.document") -> FileKind.DOCX
             m.endsWith("spreadsheetml.sheet") -> FileKind.XLSX
@@ -74,8 +77,10 @@ object FileKinds {
         return when (sniff) {
             Sniff.PDF -> FileKind.PDF
             Sniff.ZIP -> when {
-                byExt == FileKind.DOCX || byExt == FileKind.XLSX || byExt == FileKind.PPTX -> byExt
-                byMime == FileKind.DOCX || byMime == FileKind.XLSX || byMime == FileKind.PPTX -> byMime
+                byExt == FileKind.DOCX || byExt == FileKind.XLSX || byExt == FileKind.PPTX || byExt == FileKind.EPUB -> byExt
+                byMime == FileKind.DOCX || byMime == FileKind.XLSX || byMime == FileKind.PPTX || byMime == FileKind.EPUB -> byMime
+                // An EPUB starts with a stored "mimetype" entry saying so.
+                String(head, Charsets.ISO_8859_1).contains("mimetypeapplication/epub+zip") -> FileKind.EPUB
                 else -> FileKind.UNKNOWN
             }
             Sniff.OLE -> when {
@@ -91,7 +96,7 @@ object FileKinds {
                 byExt == FileKind.MARKDOWN || byMime == FileKind.MARKDOWN -> FileKind.MARKDOWN
                 byExt == FileKind.TEXT -> FileKind.TEXT
                 byExt != null && byExt != FileKind.PDF && !byExt.isLegacyOffice &&
-                    byExt != FileKind.DOCX && byExt != FileKind.XLSX && byExt != FileKind.PPTX -> byExt
+                    byExt != FileKind.DOCX && byExt != FileKind.XLSX && byExt != FileKind.PPTX && byExt != FileKind.EPUB -> byExt
                 byMime == FileKind.TEXT -> FileKind.TEXT
                 looksLikeText(head) -> FileKind.TEXT
                 else -> byExt ?: byMime ?: FileKind.UNKNOWN
@@ -138,6 +143,6 @@ object FileKinds {
         FileKind.LEGACY_DOC -> "这是旧版 Word 文件（.doc）。本应用只支持 .docx，请在电脑上用 Word 或 WPS「另存为 .docx」后再打开。"
         FileKind.LEGACY_XLS -> "这是旧版 Excel 文件（.xls）。本应用只支持 .xlsx，请在电脑上用 Excel 或 WPS「另存为 .xlsx」后再打开。"
         FileKind.LEGACY_PPT -> "这是旧版 PowerPoint 文件（.ppt）。本应用只支持 .pptx，请在电脑上用 PowerPoint 或 WPS「另存为 .pptx」后再打开。"
-        else -> "不支持这种文件。支持：PDF、TXT、Markdown、DOCX、XLSX、PPTX。"
+        else -> "不支持这种文件。支持：PDF、TXT、Markdown、EPUB、DOCX、XLSX、PPTX。"
     }
 }
