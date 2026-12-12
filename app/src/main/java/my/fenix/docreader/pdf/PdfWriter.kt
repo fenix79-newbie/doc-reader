@@ -234,10 +234,20 @@ object PdfForms {
      * any other viewer) draws the value straight away. A value the field's font cannot draw (often
      * Chinese) is flattened: drawn as a picture where the field was, and the field removed.
      */
-    fun apply(doc: PDDocument, values: Map<String, String>): List<String> {
+    fun apply(doc: PDDocument, values: Map<String, String>, cjk: CjkFontSource? = CjkFont.source): List<String> {
         val form = doc.documentCatalog.acroForm ?: return listOf("这个 PDF 没有表单，填写内容未保存。")
         val warnings = ArrayList<String>()
         val flattened = ArrayList<String>()
+        var cjkName: COSName? = null
+        var cjkUsed = false
+        fun cjkFont(): COSName? {
+            if (cjkName == null && cjk != null) {
+                val chars = HashSet<Int>()
+                values.values.forEach { v -> v.codePoints().forEach { chars.add(it) } }
+                cjkName = runCatching { CjkFont.install(doc, form, cjk, chars) }.getOrNull()
+            }
+            return cjkName
+        }
         // PdfBox only builds a field's appearance stream in setValue when NeedAppearances is off, so switch
         // it off while filling and put the form's own setting back afterwards.
         val needAppearances = form.needAppearances
@@ -260,7 +270,23 @@ object PdfForms {
                             field.setValue(value)
                             drawn = true
                         } catch (e: Exception) {
-                            // Usually: the form's font has no glyphs for these characters.
+                            // Usually: the form's font has no glyphs for these characters (Chinese).
+                            // Switch the field to the bundled Chinese font, which stays editable.
+                            val fontName = cjkFont()
+                            if (fontName != null) {
+                                try {
+                                    field.defaultAppearance = CjkFont.daWith(field.defaultAppearance, fontName)
+                                    for (w in field.widgets) {
+                                        val wda = w.cosObject.getString(COSName.DA)
+                                        if (wda != null) w.cosObject.setString(COSName.DA, CjkFont.daWith(wda, fontName))
+                                    }
+                                    field.setValue(value)
+                                    drawn = true
+                                    cjkUsed = true
+                                } catch (e2: Exception) {
+                                    // fall through to flattening
+                                }
+                            }
                         }
                         if (!drawn) {
                             if (flattenToPicture(doc, form, field, value, field.isMultiline)) flattened.add(name)
@@ -273,7 +299,9 @@ object PdfForms {
                 warnings.add("字段「" + name + "」没能填写：" + (e.message ?: e.javaClass.simpleName))
             }
         }
-        form.needAppearances = needAppearances
+        // Viewers that rebuild appearances themselves (NeedAppearances) may not handle the embedded CID font
+        // well; the appearances written here are complete, so ask them not to.
+        form.needAppearances = if (cjkUsed) false else needAppearances
         if (flattened.isNotEmpty()) {
             warnings.add("含中文等表单字体不支持的字符的字段（" + flattened.joinToString("、") + "）已固化成图片显示，之后不能再编辑这些字段。")
         }
@@ -328,6 +356,55 @@ object PdfForms {
         } else if (parent is PDNonTerminalField) {
             parent.children = parent.children.filter { it.cosObject !== field.cosObject }
         }
+    }
+}
+
+/** Opens the bundled Chinese TrueType font (a fresh stream each time). */
+fun interface CjkFontSource {
+    fun open(): java.io.InputStream
+}
+
+/**
+ * The bundled Noto Sans SC subset (SIL OFL 1.1), used for form fields whose own font has no Chinese
+ * glyphs. It is embedded as a subset: only the characters actually written end up in the PDF.
+ */
+object CjkFont {
+    val NAME: COSName = COSName.getPDFName("DocReaderNotoSC")
+
+    /** Set by the app at start-up (assets); tests set it from the source tree. */
+    @Volatile var source: CjkFontSource? = null
+
+    /** Characters always included so a field can be corrected later with Latin letters, digits and common punctuation. */
+    private val BASIC: Set<Int> = ((0x20..0x7E) + "，。、；：？！“”‘’（）《》【】—…·￥".codePoints().toArray().toList()).toSet()
+
+    /**
+     * Adds a small font made of just [chars] (plus ASCII and common punctuation) to the form's default
+     * resources and returns its resource name. The font is cut down here, before embedding, because
+     * PdfBox only re-reads fonts from the form resources and those must already contain the glyphs.
+     */
+    fun install(doc: PDDocument, form: PDAcroForm, src: CjkFontSource, chars: Set<Int>): COSName {
+        val bytes = src.open().use { input ->
+            val ttf = com.tom_roush.fontbox.ttf.TTFParser().parse(input)
+            try {
+                val sub = com.tom_roush.fontbox.ttf.TTFSubsetter(ttf)
+                sub.addAll(chars + BASIC)
+                java.io.ByteArrayOutputStream().also { sub.writeToStream(it) }.toByteArray()
+            } finally {
+                ttf.close()
+            }
+        }
+        val font = com.tom_roush.pdfbox.pdmodel.font.PDType0Font.load(doc, java.io.ByteArrayInputStream(bytes), false)
+        val dr = form.defaultResources ?: com.tom_roush.pdfbox.pdmodel.PDResources().also { form.defaultResources = it }
+        dr.put(NAME, font)
+        return NAME
+    }
+
+    /** The field's default appearance with its font replaced by [font] (size and colour kept). */
+    fun daWith(da: String?, font: COSName): String {
+        val base = da?.takeIf { it.isNotBlank() } ?: "/Helv 0 Tf 0 g"
+        val re = Regex("""/[^\s/]+\s+([0-9.]+)\s+Tf""")
+        return if (re.containsMatchIn(base)) base.replace(re) { "/" + font.name + " " + it.groupValues[1] + " Tf" }
+        else "/" + font.name + " 0 Tf " + base
     }
 }
 

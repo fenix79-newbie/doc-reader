@@ -23,15 +23,30 @@ import my.fenix.docreader.ui.office.PptxScreen
 import my.fenix.docreader.ui.office.XlsxScreen
 import my.fenix.docreader.ui.pdf.PdfScreen
 import my.fenix.docreader.ui.text.TextScreen
+import my.fenix.docreader.ui.reader.ReaderScreen
+import my.fenix.docreader.ui.tools.MergeScreen
+import my.fenix.docreader.ui.tools.PageManagerScreen
+import my.fenix.docreader.ui.tools.PhotosToPdfScreen
+import my.fenix.docreader.ui.tools.SignatureLibraryScreen
+import my.fenix.docreader.data.AppGraph
+import my.fenix.docreader.book.ChapterDetector
+import my.fenix.docreader.domain.TextCodec
 
 data class OpenRequest(val uri: Uri?, val mime: String?, val flags: Int, val error: String?)
+
+/** How to show a txt file: the editor, the novel reader, or decide from its content. */
+enum class TextMode { AUTO, EDITOR, READER }
 
 sealed class Route {
     object Home : Route()
     object About : Route()
     object Loading : Route()
-    data class Doc(val ref: DocRef, val nonce: Long = System.nanoTime()) : Route()
+    data class Doc(val ref: DocRef, val nonce: Long = System.nanoTime(), val textMode: TextMode = TextMode.AUTO) : Route()
     data class Failed(val message: String) : Route()
+    data class Pages(val ref: DocRef) : Route()
+    object Merge : Route()
+    object Photos : Route()
+    object Signatures : Route()
 }
 
 @Composable
@@ -59,6 +74,11 @@ fun App(pendingOpen: OpenRequest?, onConsumed: () -> Unit) {
                     onSuccess = { ref ->
                         when {
                             ref.kind.isLegacyOffice || ref.kind == FileKind.UNKNOWN -> Route.Failed(FileKinds.unsupportedMessage(ref.kind))
+                            ref.kind == FileKind.TEXT && graph.reader.txtAsBook -> {
+                                // Novels (chapter headings, or simply long) open in the reader; notes in the editor.
+                                val book = withContext(Dispatchers.IO) { runCatching { looksLikeNovel(graph, ref) }.getOrDefault(false) }
+                                Route.Doc(ref, textMode = if (book) TextMode.READER else TextMode.EDITOR)
+                            }
                             else -> Route.Doc(ref)
                         }
                     },
@@ -86,7 +106,24 @@ fun App(pendingOpen: OpenRequest?, onConsumed: () -> Unit) {
                 version = recentsVersion,
                 onOpen = { uri, flags -> open(uri, null, flags) },
                 onAbout = { route = Route.About },
+                onTool = { route = it },
             )
+            is Route.Pages -> {
+                BackHandler { goHome() }
+                PageManagerScreen(r.ref, onClose = goHome, onOpenResult = { uri -> open(uri, "application/pdf", Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) })
+            }
+            Route.Merge -> {
+                BackHandler { goHome() }
+                MergeScreen(onClose = goHome, onOpenResult = { uri -> open(uri, "application/pdf", Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) })
+            }
+            Route.Photos -> {
+                BackHandler { goHome() }
+                PhotosToPdfScreen(onClose = goHome, onOpenResult = { uri -> open(uri, "application/pdf", Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) })
+            }
+            Route.Signatures -> {
+                BackHandler { goHome() }
+                SignatureLibraryScreen(onClose = goHome)
+            }
             Route.About -> {
                 BackHandler { goHome() }
                 AboutScreen(onBack = goHome)
@@ -101,8 +138,14 @@ fun App(pendingOpen: OpenRequest?, onConsumed: () -> Unit) {
                     open(uri, null, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 }
                 when (r.ref.kind) {
-                    FileKind.PDF -> PdfScreen(r.ref, onClose = goHome, onOpenOther = openOther)
-                    FileKind.TEXT, FileKind.MARKDOWN -> TextScreen(r.ref, onClose = goHome, onOpenOther = openOther)
+                    FileKind.PDF -> PdfScreen(r.ref, onClose = goHome, onOpenOther = openOther, onManagePages = { ref -> route = Route.Pages(ref) })
+                    FileKind.TEXT -> if (r.textMode == TextMode.READER) {
+                        ReaderScreen(r.ref, onClose = goHome, onEditText = { route = Route.Doc(r.ref, textMode = TextMode.EDITOR) })
+                    } else {
+                        TextScreen(r.ref, onClose = goHome, onOpenOther = openOther, onReadAsBook = { route = Route.Doc(r.ref, textMode = TextMode.READER) })
+                    }
+                    FileKind.MARKDOWN -> TextScreen(r.ref, onClose = goHome, onOpenOther = openOther)
+                    FileKind.EPUB -> ReaderScreen(r.ref, onClose = goHome, onEditText = null)
                     FileKind.DOCX -> DocxScreen(r.ref, onClose = goHome)
                     FileKind.XLSX -> XlsxScreen(r.ref, onClose = goHome)
                     FileKind.PPTX -> PptxScreen(r.ref, onClose = goHome)
@@ -111,4 +154,12 @@ fun App(pendingOpen: OpenRequest?, onConsumed: () -> Unit) {
             }
         }
     }
+}
+
+/** A txt file is read as a book when it has chapter headings or is long. */
+private fun looksLikeNovel(graph: AppGraph, ref: DocRef): Boolean {
+    if (ref.size in 0..20_000) return false
+    val bytes = graph.files.readAll(ref.uri, 64L shl 20)
+    val text = TextCodec.decode(bytes, null).text
+    return ChapterDetector.detect(text).size >= 2 || text.length > 300_000
 }

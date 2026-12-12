@@ -75,6 +75,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.graphics.asAndroidBitmap
+import my.fenix.docreader.ui.markdown.MdImageResult
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -110,7 +112,7 @@ private class Loaded(val bytes: ByteArray, val decoded: DecodedText)
 
 @OptIn(ExperimentalMaterial3Api::class, FlowPreview::class)
 @Composable
-fun TextScreen(ref: DocRef, onClose: () -> Unit, onOpenOther: (Uri) -> Unit) {
+fun TextScreen(ref: DocRef, onClose: () -> Unit, onOpenOther: (Uri) -> Unit, onReadAsBook: (() -> Unit)? = null) {
     val context = LocalContext.current
     val graph = remember { context.appGraph() }
     val scope = rememberCoroutineScope()
@@ -218,6 +220,15 @@ fun TextScreen(ref: DocRef, onClose: () -> Unit, onOpenOther: (Uri) -> Unit) {
 
     val imageSource = remember(treeUri, ref.uri) { MdImageSource(context, ref.uri, ref.name, treeUri) }
     val imageLoader: MdImageLoader = { src -> imageSource.load(src) }
+    val exportPdf = my.fenix.docreader.ui.export.rememberPdfExport(
+        suggestedName = ref.name,
+        blocks = {
+            if (isMd) my.fenix.docreader.export.ExportModel.fromMarkdown(MdModel.parse(edit.text))
+            else my.fenix.docreader.export.ExportModel.fromText(edit.text, ref.name.substringBeforeLast('.'))
+        },
+        imageLoader = { src -> (imageSource.load(src) as? MdImageResult.Loaded)?.bitmap?.asAndroidBitmap() },
+        snackbar = snackbar,
+    )
     val localImages = remember(mdBlocks) { MdModel.imageSources(mdBlocks).filter { MdPaths.isLocal(it) } }
 
     fun doSave(target: SaveTarget, chosen: TextEncoding) {
@@ -353,6 +364,11 @@ fun TextScreen(ref: DocRef, onClose: () -> Unit, onOpenOther: (Uri) -> Unit) {
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(text = { Text("保存") }, onClick = { menu = false; requestSaveInPlace() })
                             DropdownMenuItem(text = { Text("另存为…") }, onClick = { menu = false; createDoc.launch(ref.name) })
+                            DropdownMenuItem(text = { Text("导出为 PDF…") }, onClick = { menu = false; exportPdf() })
+                            if (onReadAsBook != null) DropdownMenuItem(text = { Text("小说阅读模式") }, onClick = {
+                                menu = false
+                                if (edit.text != baseline) scope.launch { snackbar.showSnackbar("请先保存修改，再进入小说阅读模式。") } else onReadAsBook()
+                            })
                             HorizontalDivider()
                             DropdownMenuItem(text = { Text("编码：" + encoding.label) }, onClick = { menu = false; encodingMenu = true })
                             DropdownMenuItem(text = { Text("字号放大") }, onClick = {

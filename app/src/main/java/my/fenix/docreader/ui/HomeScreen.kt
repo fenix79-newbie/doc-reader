@@ -29,6 +29,15 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.TextSnippet
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.MergeType
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.MenuBook
+import kotlinx.coroutines.launch
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -62,12 +71,13 @@ fun kindIcon(kind: FileKind): ImageVector = when (kind) {
     FileKind.MARKDOWN -> Icons.AutoMirrored.Filled.Article
     FileKind.XLSX -> Icons.Filled.GridOn
     FileKind.PPTX -> Icons.Filled.Slideshow
+    FileKind.EPUB -> Icons.Filled.MenuBook
     else -> Icons.Filled.Description
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun HomeScreen(graph: AppGraph, version: Int, onOpen: (Uri, Int) -> Unit, onAbout: () -> Unit) {
+fun HomeScreen(graph: AppGraph, version: Int, onOpen: (Uri, Int) -> Unit, onAbout: () -> Unit, onTool: (Route) -> Unit) {
     var tick by remember { mutableStateOf(0) }
     val recents = remember(version, tick) { graph.recents.list() }
     var menuFor by remember { mutableStateOf<RecentEntry?>(null) }
@@ -78,6 +88,22 @@ fun HomeScreen(graph: AppGraph, version: Int, onOpen: (Uri, Int) -> Unit, onAbou
         }
     }
     val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val pagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val ref = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        graph.files.persist(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                        graph.files.describe(uri, "application/pdf")
+                    }.getOrNull()
+                }
+                if (ref != null && ref.kind == FileKind.PDF) onTool(Route.Pages(ref))
+                else android.widget.Toast.makeText(context, "请选择一个 PDF 文件", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -97,10 +123,17 @@ fun HomeScreen(graph: AppGraph, version: Int, onOpen: (Uri, Int) -> Unit, onAbou
                     Text("打开文件")
                 }
                 Text(
-                    "支持 PDF、TXT、Markdown、Word (.docx)、Excel (.xlsx)、PowerPoint (.pptx)。也可以在其他应用里选「打开方式」或「分享」到本应用。",
+                    "支持 PDF、TXT（小说模式）、EPUB、Markdown、Word (.docx)、Excel (.xlsx)、PowerPoint (.pptx)。也可以在其他应用里选「打开方式」或「分享」到本应用。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Text("工具", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 4.dp))
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AssistChip(onClick = { pagePicker.launch(arrayOf("application/pdf")) }, label = { Text("PDF 页面管理/拆分") }, leadingIcon = { Icon(Icons.Filled.GridView, null) })
+                    AssistChip(onClick = { onTool(Route.Merge) }, label = { Text("合并 PDF") }, leadingIcon = { Icon(Icons.Filled.MergeType, null) })
+                    AssistChip(onClick = { onTool(Route.Photos) }, label = { Text("照片转 PDF") }, leadingIcon = { Icon(Icons.Filled.PhotoCamera, null) })
+                    AssistChip(onClick = { onTool(Route.Signatures) }, label = { Text("签名库") }, leadingIcon = { Icon(Icons.Filled.Draw, null) })
+                }
             }
             HorizontalDivider()
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
