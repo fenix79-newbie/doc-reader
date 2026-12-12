@@ -24,6 +24,8 @@ data class ReaderStyle(
     val textColor: Int,
     val indent: Boolean,
     val paraGapPx: Float,
+    /** false = faster line breaking (long txt chapters); true = optimal breaks. */
+    val highQuality: Boolean = true,
 )
 
 sealed class Piece {
@@ -90,7 +92,7 @@ object Paginator {
             .setAlignment(align)
             .setLineSpacing(0f, style.lineSpacing)
             .setIncludePad(false)
-            .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
+            .setBreakStrategy(if (style.highQuality) Layout.BREAK_STRATEGY_HIGH_QUALITY else Layout.BREAK_STRATEGY_SIMPLE)
             .build()
     }
 
@@ -149,10 +151,43 @@ object Paginator {
         return pages
     }
 
-    /** The page showing [pos]: the last page that starts at or before it. */
+    /** The page showing [pos]: the last page that starts at or before it (binary search). */
     fun pageOf(pages: List<ReaderPage>, pos: BookPos): Int {
+        var lo = 0
+        var hi = pages.size - 1
         var k = 0
-        for ((i, p) in pages.withIndex()) if (p.start <= pos) k = i else break
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (pages[mid].start <= pos) { k = mid; lo = mid + 1 } else hi = mid - 1
+        }
         return k
+    }
+}
+
+/**
+ * Paginated chapters kept in memory (least recently used). Page breaks are computed once per chapter
+ * for one style and size; neighbours are computed ahead so turning back or across a chapter is a lookup.
+ */
+class PageCache(private val maxChapters: Int = 6, private val compute: (Int) -> List<ReaderPage>) {
+    private val map = object : LinkedHashMap<Int, List<ReaderPage>>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, List<ReaderPage>>?) = size > maxChapters
+    }
+
+    @get:Synchronized var computeCount = 0
+        private set
+
+    @Synchronized fun peek(chapter: Int): List<ReaderPage>? = map[chapter]
+
+    /** Cached pages, or computes them on the calling thread (call from a background thread). */
+    fun get(chapter: Int): List<ReaderPage> {
+        peek(chapter)?.let { return it }
+        val pages = compute(chapter)
+        synchronized(this) { map[chapter] = pages; computeCount++ }
+        return pages
+    }
+
+    /** Fills the cache around [chapter]: next, previous, then one more ahead. */
+    fun prefetch(chapter: Int, lastChapter: Int) {
+        for (c in intArrayOf(chapter + 1, chapter - 1, chapter + 2)) if (c in 0..lastChapter) get(c)
     }
 }

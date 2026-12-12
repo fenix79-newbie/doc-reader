@@ -166,6 +166,10 @@ class ReaderPrefs(context: Context) {
     var ttsPitch: Float
         get() = prefs.getFloat("tts_pitch", 1f)
         set(v) = prefs.edit().putFloat("tts_pitch", v.coerceIn(0.5f, 2f)).apply()
+    /** The "tap the middle for the menu" hint has been shown once. */
+    var menuHintShown: Boolean
+        get() = prefs.getBoolean("menu_hint", false)
+        set(v) = prefs.edit().putBoolean("menu_hint", v).apply()
     /** Open txt files with detected chapters in the reader instead of the editor. */
     var txtAsBook: Boolean
         get() = prefs.getBoolean("txt_book", true)

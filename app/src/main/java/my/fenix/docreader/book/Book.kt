@@ -31,16 +31,29 @@ data class TocItem(val title: String, val chapter: Int, val block: Int, val dept
 data class Book(val title: String, val author: String?, val chapters: List<Chapter>, val toc: List<TocItem>) {
     val totalChars: Long by lazy { chapters.sumOf { c -> c.blocks.sumOf { (it as? BookBlock.Text)?.text?.length?.toLong() ?: 1L } } }
 
-    /** 0..1 progress of a position, by characters. */
+    private fun len(b: BookBlock): Long = (b as? BookBlock.Text)?.text?.length?.toLong() ?: 1L
+
+    /** chars before each chapter, and chars before each block inside its chapter (built once). */
+    private val chapterStart: LongArray by lazy {
+        val a = LongArray(chapters.size + 1)
+        for (i in chapters.indices) a[i + 1] = a[i] + chapters[i].blocks.sumOf { len(it) }
+        a
+    }
+    private val blockStart: Array<LongArray> by lazy {
+        Array(chapters.size) { ci ->
+            val bl = chapters[ci].blocks
+            val a = LongArray(bl.size + 1)
+            for (i in bl.indices) a[i + 1] = a[i] + len(bl[i])
+            a
+        }
+    }
+
+    /** 0..1 progress of a position, by characters. O(1): it runs on every page draw. */
     fun progress(pos: BookPos): Float {
         if (totalChars <= 0) return 0f
-        var n = 0L
-        for (ci in 0 until pos.chapter.coerceAtMost(chapters.size)) {
-            n += chapters[ci].blocks.sumOf { (it as? BookBlock.Text)?.text?.length?.toLong() ?: 1L }
-        }
         val ch = chapters.getOrNull(pos.chapter) ?: return 1f
-        for (bi in 0 until pos.block.coerceAtMost(ch.blocks.size)) n += (ch.blocks[bi] as? BookBlock.Text)?.text?.length?.toLong() ?: 1L
-        n += pos.offset
+        val b = pos.block.coerceIn(0, ch.blocks.size)
+        val n = chapterStart[pos.chapter] + blockStart[pos.chapter][b] + pos.offset
         return (n.toDouble() / totalChars).toFloat().coerceIn(0f, 1f)
     }
 

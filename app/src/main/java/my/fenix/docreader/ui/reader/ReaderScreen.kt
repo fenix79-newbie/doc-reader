@@ -1,5 +1,13 @@
 package my.fenix.docreader.ui.reader
 
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderColors
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.runtime.mutableIntStateOf
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Paint
@@ -113,6 +121,7 @@ import my.fenix.docreader.book.Book
 import my.fenix.docreader.book.BookBlock
 import my.fenix.docreader.book.BookPos
 import my.fenix.docreader.book.EpubBook
+import my.fenix.docreader.book.EpubDrmException
 import my.fenix.docreader.book.EpubException
 import my.fenix.docreader.book.EpubParser
 import my.fenix.docreader.book.TxtBook
@@ -146,6 +155,7 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
 
     var loaded by remember { mutableStateOf<Loaded?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var errorDrm by remember { mutableStateOf(false) }
     LaunchedEffect(ref.uri) {
         val r = withContext(Dispatchers.IO) {
             runCatching {
@@ -163,6 +173,7 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
         r.fold(
             onSuccess = { loaded = it },
             onFailure = { e ->
+                errorDrm = e is EpubDrmException
                 error = when (e) {
                     is EpubException -> e.message
                     is TooLargeException -> "文件超过 64 MB，太大了。"
@@ -176,7 +187,7 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
     DisposableEffect(Unit) { onDispose { loaded?.epub?.close() } }
 
     val l = loaded
-    if (error != null) { BackHandler { onClose() }; ErrorView(error!!, onBack = onClose); return }
+    if (error != null) { BackHandler { onClose() }; ReaderError(error!!, errorDrm, onClose); return }
     if (l == null) { BackHandler { onClose() }; Loading(); return }
     val book = l.book
     val images = remember(l) { ReaderImages(l.epub) }
@@ -235,6 +246,25 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
     )
 
     val colors = remember(theme) { ReaderColors(Color(theme.background), Color(theme.text), Color(theme.muted)) }
+    // Bars and sheets follow the reader theme (opaque, so page text never shows through them).
+    val barBg = remember(theme) { androidx.compose.ui.graphics.lerp(colors.background, colors.text, 0.08f) }
+    val barFg = colors.text
+    val accent = if (colors.background.luminance() > 0.5f) Color(0xFF1A5FB4) else Color(0xFF8AB4F8)
+    val sliderColors = SliderDefaults.colors(thumbColor = barFg, activeTrackColor = barFg, inactiveTrackColor = barFg.copy(alpha = 0.25f))
+    val view = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(theme) {
+        val window = (view.context as? android.app.Activity)?.window
+        val ctl = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
+        val old = ctl?.isAppearanceLightStatusBars
+        val light = colors.background.luminance() > 0.5f
+        ctl?.isAppearanceLightStatusBars = light
+        ctl?.isAppearanceLightNavigationBars = light
+        onDispose { if (old != null) ctl.isAppearanceLightStatusBars = old }
+    }
+    var hint by remember { mutableStateOf(!prefs.menuHintShown) }
+    LaunchedEffect(hint) {
+        if (hint) { prefs.menuHintShown = true; kotlinx.coroutines.delay(10_000); hint = false }
+    }
     val typeface = remember(font) {
         when (font) {
             ReaderFont.SYSTEM -> Typeface.DEFAULT
@@ -287,14 +317,23 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
                     textColor = colors.text.toArgb(),
                     indent = indent,
                     paraGapPx = with(density) { (textSize * 0.55f).sp.toPx() },
+                    highQuality = ref.kind == FileKind.EPUB,
                 )
-                val pages by produceState<List<ReaderPage>?>(null, pos.chapter, style, w, h, book) {
-                    value = null
-                    value = withContext(Dispatchers.Default) {
-                        Paginator.paginate(pos.chapter, chapter?.blocks.orEmpty(), w, h, style, images)
-                    }
+                // Page breaks are computed once per chapter and kept; neighbours are prepared ahead of time.
+                val cache = remember(book, style, w, h, images) {
+                    PageCache { c -> Paginator.paginate(c, book.chapters.getOrNull(c)?.blocks.orEmpty(), w, h, style, images) }
                 }
-                val ps = pages
+                var tick by remember(cache) { mutableIntStateOf(0) }
+                LaunchedEffect(cache, pos.chapter) {
+                    withContext(Dispatchers.Default) { cache.get(pos.chapter) }
+                    tick++
+                    withContext(Dispatchers.Default) { cache.prefetch(pos.chapter, book.chapters.size - 1) }
+                }
+                val ps = remember(cache, pos.chapter, tick) { cache.peek(pos.chapter) }
+                val footPaint = remember(colors) { Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colors.muted.toArgb(); textSize = with(density) { 11.sp.toPx() } } }
+                val hiPaint = remember { Paint().apply { color = 0x553D8BFD } }
+                val imgPaint = remember { Paint(Paint.FILTER_BITMAP_FLAG) }
+                val phPaint = remember(colors) { Paint().apply { color = colors.muted.copy(alpha = 0.2f).toArgb() } }
                 if (ps == null) {
                     Text("排版中…", color = colors.muted, modifier = Modifier.align(Alignment.Center))
                 } else {
@@ -310,7 +349,12 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
                     }
                     fun prev() {
                         if (index > 0) pos = ps[index - 1].start
-                        else if (pos.chapter > 0) { pos = BookPos(pos.chapter - 1, 0, 0); goLastPage = true }
+                        else if (pos.chapter > 0) {
+                            val before = cache.peek(pos.chapter - 1)
+                            // Prepared ahead: jump straight to the last page of the previous chapter.
+                            if (before != null) pos = before.last().start
+                            else { pos = BookPos(pos.chapter - 1, 0, 0); goLastPage = true }
+                        }
                     }
                     var drag by remember { mutableStateOf(0f) }
                     val highlight = if (reading && aloud.chapter == pos.chapter) aloud else null
@@ -352,7 +396,7 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
                                         if (highlight != null && highlight.block == piece.block && highlight.end > highlight.start) {
                                             val path = Path()
                                             piece.layout.getSelectionPath(highlight.start, highlight.end, path)
-                                            nc.drawPath(path, Paint().apply { color = 0x553D8BFD })
+                                            nc.drawPath(path, hiPaint)
                                         }
                                         piece.layout.draw(nc)
                                         nc.restore()
@@ -360,14 +404,14 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
                                     is Piece.ImagePiece -> {
                                         val b = piece.bitmap
                                         val r = RectF(piece.left, piece.top, piece.left + piece.width, piece.top + piece.height)
-                                        if (b != null && !b.isRecycled) nc.drawBitmap(b, null, r, Paint(Paint.FILTER_BITMAP_FLAG))
-                                        else nc.drawRect(r, Paint().apply { color = colors.muted.copy(alpha = 0.2f).toArgb() })
+                                        if (b != null && !b.isRecycled) nc.drawBitmap(b, null, r, imgPaint)
+                                        else nc.drawRect(r, phPaint)
                                     }
                                 }
                             }
                             nc.restore()
                             // Footer: chapter, page and overall progress.
-                            val fp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colors.muted.toArgb(); textSize = with(density) { 11.sp.toPx() } }
+                            val fp = footPaint
                             val y = size.height - with(density) { 9.dp.toPx() }
                             val title = (chapter?.title ?: "").let { if (it.length > 18) it.take(17) + "…" else it }
                             nc.drawText(title, marginPx, y, fp)
@@ -383,46 +427,67 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
         }
 
         if (chrome) {
-            Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f), tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter)) {
+            Surface(color = barBg, contentColor = barFg, shadowElevation = 6.dp, modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter)) {
                 Row(Modifier.windowInsetsPadding(WindowInsets.statusBars).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
+                    IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = barFg) }
                     Column(Modifier.weight(1f)) {
-                        Text(book.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                        Text(chapter?.title.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                        Text(book.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium, color = barFg)
+                        Text(chapter?.title.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = barFg.copy(alpha = 0.75f))
+                    }
+                    TextButton(onClick = { showSettings = true; chrome = false }, colors = ButtonDefaults.textButtonColors(contentColor = barFg)) {
+                        Icon(Icons.Filled.TextFields, null, tint = barFg)
+                        Text(" 字体/主题", color = barFg, style = MaterialTheme.typography.labelLarge)
                     }
                     Box {
-                        IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "更多") }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            if (onEditText != null) DropdownMenuItem(text = { Text("用文本编辑器打开") }, onClick = { menu = false; onEditText() })
-                            DropdownMenuItem(text = { Text("导出为 PDF…") }, onClick = { menu = false; export() })
+                        IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "更多", tint = barFg) }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = barBg) {
+                            if (onEditText != null) DropdownMenuItem(text = { Text("用文本编辑器打开", color = barFg) }, onClick = { menu = false; onEditText() })
+                            DropdownMenuItem(text = { Text("导出为 PDF…", color = barFg) }, onClick = { menu = false; export() })
                         }
                     }
                 }
             }
-            Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f), tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter)) {
+            Surface(color = barBg, contentColor = barFg, shadowElevation = 8.dp, modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter)) {
                 Column(Modifier.windowInsetsPadding(WindowInsets.navigationBars).padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    val tb = ButtonDefaults.textButtonColors(contentColor = barFg, disabledContentColor = barFg.copy(alpha = 0.35f))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { goChapter(pos.chapter - 1) }, enabled = pos.chapter > 0) { Text("上一章") }
+                        TextButton(onClick = { goChapter(pos.chapter - 1) }, enabled = pos.chapter > 0, colors = tb) { Text("上一章", style = MaterialTheme.typography.labelLarge) }
                         Slider(
                             value = pos.chapter.toFloat(),
                             onValueChange = { goChapter(it.toInt()) },
                             valueRange = 0f..(book.chapters.size - 1).coerceAtLeast(1).toFloat(),
+                            colors = sliderColors,
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(onClick = { goChapter(pos.chapter + 1) }, enabled = pos.chapter < book.chapters.size - 1) { Text("下一章") }
+                        TextButton(onClick = { goChapter(pos.chapter + 1) }, enabled = pos.chapter < book.chapters.size - 1, colors = tb) { Text("下一章", style = MaterialTheme.typography.labelLarge) }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        ChromeButton(Icons.AutoMirrored.Filled.List, "目录") { showToc = true; chrome = false }
+                        ChromeButton(Icons.AutoMirrored.Filled.List, "目录", barFg) { showToc = true; chrome = false }
                         if (reading) {
-                            ChromeButton(if (aloud.playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (aloud.playing) "暂停" else "继续") {
+                            ChromeButton(if (aloud.playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (aloud.playing) "暂停" else "继续", barFg) {
                                 if (aloud.playing) ReadAloud.pause(context) else ReadAloud.resume(context)
                             }
-                            ChromeButton(Icons.Filled.Stop, "停止") { ReadAloud.stop(context) }
+                            ChromeButton(Icons.Filled.Stop, "停止", barFg) { ReadAloud.stop(context) }
                         } else {
-                            ChromeButton(Icons.Filled.RecordVoiceOver, "朗读") { startReading(); chrome = false }
+                            ChromeButton(Icons.Filled.RecordVoiceOver, "朗读", barFg) { startReading(); chrome = false }
                         }
-                        ChromeButton(Icons.Filled.TextFields, "设置") { showSettings = true; chrome = false }
+                        ChromeButton(Icons.Filled.TextFields, "字体/主题", barFg, highlight = true) { showSettings = true; chrome = false }
                     }
+                }
+            }
+        }
+        if (hint && !chrome) {
+            Surface(
+                color = barFg.copy(alpha = 0.92f),
+                contentColor = colors.background,
+                shape = RoundedCornerShape(16.dp),
+                shadowElevation = 8.dp,
+                modifier = Modifier.align(Alignment.Center).padding(32.dp).clickable { hint = false },
+            ) {
+                Column(Modifier.padding(horizontal = 24.dp, vertical = 18.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("点击屏幕中间显示菜单", style = MaterialTheme.typography.titleMedium, color = colors.background)
+                    Text("菜单里可以改字体、主题、字号，也能查看目录和朗读。左右两侧点一下翻页。", style = MaterialTheme.typography.bodySmall, color = colors.background, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    Text("知道了", style = MaterialTheme.typography.labelLarge, color = colors.background, modifier = Modifier.padding(top = 4.dp))
                 }
             }
         }
@@ -430,12 +495,12 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
         if (reading && !chrome) {
             Row(
                 Modifier.align(Alignment.BottomEnd).windowInsetsPadding(WindowInsets.navigationBars).padding(end = 12.dp, bottom = 34.dp)
-                    .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f), RoundedCornerShape(24.dp)),
+                    .background(barBg, RoundedCornerShape(24.dp)).border(1.dp, barFg.copy(alpha = 0.3f), RoundedCornerShape(24.dp)),
             ) {
                 IconButton(onClick = { if (aloud.playing) ReadAloud.pause(context) else ReadAloud.resume(context) }) {
-                    Icon(if (aloud.playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (aloud.playing) "暂停朗读" else "继续朗读")
+                    Icon(if (aloud.playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (aloud.playing) "暂停朗读" else "继续朗读", tint = barFg)
                 }
-                IconButton(onClick = { ReadAloud.stop(context) }) { Icon(Icons.Filled.Stop, "停止朗读") }
+                IconButton(onClick = { ReadAloud.stop(context) }) { Icon(Icons.Filled.Stop, "停止朗读", tint = barFg) }
             }
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 80.dp))
@@ -445,7 +510,7 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
         val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val current = book.tocIndexAt(pos)
         val listState = rememberLazyListState((current - 3).coerceAtLeast(0))
-        ModalBottomSheet(onDismissRequest = { showToc = false }, sheetState = sheet) {
+        ModalBottomSheet(onDismissRequest = { showToc = false }, sheetState = sheet, containerColor = barBg, contentColor = barFg) {
             Text("目录（" + book.toc.size + "）", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
             LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().height(520.dp)) {
                 itemsIndexed(book.toc) { i, t ->
@@ -453,7 +518,7 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
                         t.title,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        color = if (i == current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        color = if (i == current) accent else barFg,
                         fontWeight = if (i == current) FontWeight.Bold else FontWeight.Normal,
                         modifier = Modifier.fillMaxWidth().clickable {
                             pos = BookPos(t.chapter, t.block, 0)
@@ -468,31 +533,35 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
     }
 
     if (showSettings) {
-        ModalBottomSheet(onDismissRequest = { showSettings = false }) {
+        ModalBottomSheet(onDismissRequest = { showSettings = false }, containerColor = barBg, contentColor = barFg) {
             Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                LabeledSlider("字号 " + textSize.toInt(), textSize, 12f..36f) { textSize = it; prefs.textSize = it }
-                LabeledSlider("行距 " + String.format(java.util.Locale.ROOT, "%.1f", spacing), spacing, 1.1f..2.6f) { spacing = it; prefs.lineSpacing = it }
-                LabeledSlider("页边距 " + marginDp.toInt(), marginDp, 4f..56f) { marginDp = it; prefs.marginDp = it }
+                LabeledSlider("字号 " + textSize.toInt(), textSize, 12f..36f, sliderColors) { textSize = it; prefs.textSize = it }
+                LabeledSlider("行距 " + String.format(java.util.Locale.ROOT, "%.1f", spacing), spacing, 1.1f..2.6f, sliderColors) { spacing = it; prefs.lineSpacing = it }
+                LabeledSlider("页边距 " + marginDp.toInt(), marginDp, 4f..56f, sliderColors) { marginDp = it; prefs.marginDp = it }
                 Text("背景", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ReaderTheme.entries.forEach { t ->
                         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable { theme = t; prefs.theme = t }.padding(4.dp)) {
-                            Box(Modifier.size(40.dp).background(Color(t.background), CircleShape).border(if (t == theme) 3.dp else 1.dp, if (t == theme) MaterialTheme.colorScheme.primary else Color.Gray, CircleShape))
-                            Text(t.label, style = MaterialTheme.typography.labelSmall)
+                            Box(Modifier.size(40.dp).background(Color(t.background), CircleShape).border(if (t == theme) 3.dp else 1.dp, if (t == theme) accent else Color.Gray, CircleShape))
+                            Text(t.label, style = MaterialTheme.typography.labelSmall, color = barFg)
                         }
                     }
                 }
                 Text("字体", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ReaderFont.entries.forEach { f -> FilterChip(selected = f == font, onClick = { font = f; prefs.font = f }, label = { Text(f.label) }) }
+                    ReaderFont.entries.forEach { f -> FilterChip(
+                        selected = f == font, onClick = { font = f; prefs.font = f }, label = { Text(f.label) },
+                        colors = FilterChipDefaults.filterChipColors(labelColor = barFg, selectedLabelColor = barFg, selectedContainerColor = barFg.copy(alpha = 0.18f)),
+                        border = FilterChipDefaults.filterChipBorder(enabled = true, selected = f == font, borderColor = barFg.copy(alpha = 0.4f), selectedBorderColor = accent),
+                    ) }
                 }
                 SwitchRow("翻页模式（关闭则上下滚动）", paged) { paged = it; prefs.paged = it }
                 SwitchRow("段首缩进两字", indent) { indent = it; prefs.indent = it }
                 HorizontalDivider()
                 Text("朗读（系统文字转语音，离线引擎优先）", style = MaterialTheme.typography.labelLarge)
-                LabeledSlider("语速 " + String.format(java.util.Locale.ROOT, "%.1f", rate), rate, 0.5f..2.5f) { rate = it; prefs.ttsRate = it; ReadAloud.rate = it }
-                LabeledSlider("音调 " + String.format(java.util.Locale.ROOT, "%.1f", pitch), pitch, 0.5f..2f) { pitch = it; prefs.ttsPitch = it; ReadAloud.pitch = it }
-                Text("语速和音调从下一句开始生效。没有声音时，请在系统设置 → 无障碍 / 文字转语音 中选择引擎并下载中文离线语音。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                LabeledSlider("语速 " + String.format(java.util.Locale.ROOT, "%.1f", rate), rate, 0.5f..2.5f, sliderColors) { rate = it; prefs.ttsRate = it; ReadAloud.rate = it }
+                LabeledSlider("音调 " + String.format(java.util.Locale.ROOT, "%.1f", pitch), pitch, 0.5f..2f, sliderColors) { pitch = it; prefs.ttsPitch = it; ReadAloud.pitch = it }
+                Text("语速和音调从下一句开始生效。没有声音时，请在系统设置 → 无障碍 / 文字转语音 中选择引擎并下载中文离线语音。", style = MaterialTheme.typography.bodySmall, color = barFg.copy(alpha = 0.75f))
             }
         }
     }
@@ -501,19 +570,41 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
 data class ReaderColors(val background: Color, val text: Color, val muted: Color)
 
 @Composable
-private fun ChromeButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 4.dp)) {
-        Icon(icon, contentDescription = label)
-        Text(label, style = MaterialTheme.typography.labelSmall)
+private fun ChromeButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, tint: Color, highlight: Boolean = false, onClick: () -> Unit) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .then(if (highlight) Modifier.background(tint.copy(alpha = 0.14f), RoundedCornerShape(12.dp)).border(1.dp, tint.copy(alpha = 0.35f), RoundedCornerShape(12.dp)) else Modifier)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+    ) {
+        Icon(icon, contentDescription = label, tint = tint)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = tint)
     }
 }
 
 @Composable
-private fun LabeledSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
+private fun LabeledSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, colors: SliderColors, onChange: (Float) -> Unit) {
     Column {
         Text(label, style = MaterialTheme.typography.labelLarge)
-        Slider(value = value, onValueChange = onChange, valueRange = range)
+        Slider(value = value, onValueChange = onChange, valueRange = range, colors = colors)
     }
+}
+
+/** Opening failed. Drawn with fixed high-contrast colours so it is readable on any theme. */
+@Composable
+private fun ReaderError(message: String, drm: Boolean, onClose: () -> Unit) {
+    Box(Modifier.fillMaxSize().background(Color(0xFFF4ECD8)))
+    AlertDialog(
+        onDismissRequest = onClose,
+        containerColor = Color.White,
+        titleContentColor = Color(0xFF111111),
+        textContentColor = Color(0xFF222222),
+        icon = if (drm) ({ Icon(Icons.Filled.Lock, null, tint = Color(0xFFB3261E)) }) else null,
+        title = { Text(if (drm) "此 EPUB 受 DRM 保护，无法打开" else "无法打开", fontWeight = FontWeight.Bold) },
+        text = { Text(if (drm) "这本书带有版权保护（DRM），本应用不能解密，也不会尝试绕过。请用购买它的书店应用阅读，或换一个没有 DRM 的版本。" else message) },
+        confirmButton = { TextButton(onClick = onClose, colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF1A5FB4))) { Text("返回", fontWeight = FontWeight.Bold) } },
+    )
 }
 
 @Composable
