@@ -42,7 +42,33 @@ data class PhotoEdit(
     }
 }
 
+/** How to decode a photo for the PDF: file sample size, then a scale to reach the target size. */
+data class ExportPlan(val sample: Int, val scale: Float, val outLong: Int)
+
 object PhotoMath {
+    /** Long side, in pixels, of a photo page in the PDF: A4 at about 210 dpi. */
+    const val EXPORT_LONG_SIDE = 2480
+    /** Never decode more than this many pixels on the long side, even for a tight crop of a 50 MP photo. */
+    const val MAX_DECODE_LONG = 4096
+
+    /**
+     * Plans the export decode of an upright [w]×[h] photo: the part left after [e]'s rotation and crop should
+     * have at most [cap] pixels on its long side, and the decoded full image at most [MAX_DECODE_LONG].
+     */
+    fun exportPlan(w: Int, h: Int, e: PhotoEdit, cap: Int = EXPORT_LONG_SIDE): ExportPlan {
+        val turned = e.rotation % 180 != 0
+        val rw = (if (turned) h else w).toFloat()
+        val rh = (if (turned) w else h).toFloat()
+        val cropLong = maxOf((kotlin.math.abs(e.cropR - e.cropL)) * rw, (kotlin.math.abs(e.cropB - e.cropT)) * rh).coerceAtLeast(1f)
+        var s = minOf(1f, cap / cropLong)
+        s = minOf(s, MAX_DECODE_LONG / maxOf(rw, rh))
+        var sample = 1
+        while (1f / (sample * 2) >= s) sample *= 2
+        while (maxOf(rw, rh) / sample > MAX_DECODE_LONG) sample *= 2
+        val scale = (s * sample).coerceAtMost(1f)
+        return ExportPlan(sample, scale, (cropLong * s).toInt())
+    }
+
     const val MIN_CROP = 0.05f
 
     /** Crop rectangle in pixels (left, top, right, bottom) on a w×h image that is already rotated. */

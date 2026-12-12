@@ -89,12 +89,18 @@ import my.fenix.docreader.pdf.PhotoPageSize
 import my.fenix.docreader.photo.PhotoBitmaps
 import my.fenix.docreader.photo.PhotoEdit
 import my.fenix.docreader.photo.PhotoFilter
+import my.fenix.docreader.photo.PhotoInfo
 import my.fenix.docreader.photo.PhotoMath
+import my.fenix.docreader.photo.PhotoStore
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.DisposableEffect
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.hypot
 
-private data class PhotoItem(val uri: Uri, val edit: PhotoEdit = PhotoEdit(), val key: Long = System.nanoTime())
+/** [info] is null while the picture is still being copied and decoded (or if that failed: [failed]). */
+private data class PhotoItem(val uri: Uri, val info: PhotoInfo? = null, val failed: Boolean = false, val edit: PhotoEdit = PhotoEdit(), val key: Long = System.nanoTime())
 
 private val MARGINS = listOf(0f to "无边距", 18f to "窄边距", 36f to "标准边距")
 
@@ -111,13 +117,28 @@ fun PhotosToPdfScreen(onClose: () -> Unit, onOpenResult: (Uri) -> Unit) {
     var pageSize by remember { mutableStateOf(PhotoPageSize.A4) }
     var margin by remember { mutableStateOf(18f) }
     var pendingCamera by rememberSaveable { mutableStateOf<Uri?>(null) }
+    val store = remember { PhotoStore(context) }
+    DisposableEffect(Unit) { onDispose { store.clear() } }
+    var exportDone by remember { mutableStateOf<Int?>(null) }
 
-    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(60)) { uris ->
-        photos.addAll(uris.map { PhotoItem(it) })
+    // Shows the row at once, then copies and decodes the picture in the background.
+    fun addUris(uris: List<Uri>) {
+        for (u in uris) {
+            val item = PhotoItem(u)
+            photos.add(item)
+            scope.launch {
+                val result = runCatching { store.import(u) }
+                val i = photos.indexOfFirst { it.key == item.key }
+                if (i >= 0) photos[i] = result.fold({ photos[i].copy(info = it) }, { photos[i].copy(failed = true) })
+                else result.getOrNull()?.let { store.forget(it) }
+            }
+        }
     }
+    val importing = photos.count { it.info == null && !it.failed }
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(60)) { uris -> addUris(uris) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val u = pendingCamera
-        if (ok && u != null) photos.add(PhotoItem(u))
+        if (ok && u != null) addUris(listOf(u))
         pendingCamera = null
     }
     fun takePhoto() {
@@ -131,16 +152,22 @@ fun PhotosToPdfScreen(onClose: () -> Unit, onOpenResult: (Uri) -> Unit) {
     }
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val list = photos.toList()
+        val list = photos.filter { it.info != null }
         val size = pageSize
         val m = margin
+        exportDone = 0
         scope.runSave(snackbar, "正在生成 PDF…", "已生成 PDF，共 " + list.size + " 页", onOpen = { onOpenResult(uri) }) {
-            writeVia(graph, uri) { out ->
-                ImagesToPdf.build(list.size, { i ->
-                    val p = list[i]
-                    val bmp = PhotoBitmaps.decode(context, p.uri, 2400) ?: throw java.io.IOException("无法读取第 " + (i + 1) + " 张图片")
-                    PhotoBitmaps.apply(bmp, p.edit)
-                }, size, m, 0.85f, out)
+            try {
+                writeVia(graph, uri) { out ->
+                    ImagesToPdf.build(list.size, { i ->
+                        val p = list[i]
+                        val bmp = store.forExport(p.info!!, p.edit) ?: throw java.io.IOException("无法读取第 " + (i + 1) + " 张图片")
+                        exportDone = i + 1
+                        bmp
+                    }, size, m, 0.85f, out)
+                }
+            } finally {
+                exportDone = null
             }
         }
     }
@@ -153,7 +180,7 @@ fun PhotosToPdfScreen(onClose: () -> Unit, onOpenResult: (Uri) -> Unit) {
             )
         },
         floatingActionButton = {
-            if (photos.isNotEmpty()) ExtendedFloatingActionButton(
+            if (photos.any { it.info != null } && importing == 0 && exportDone == null) ExtendedFloatingActionButton(
                 onClick = { saver.launch("照片-" + java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.CHINA).format(java.util.Date()) + ".pdf") },
                 icon = { Icon(Icons.Filled.PictureAsPdf, null) },
                 text = { Text("生成 PDF") },
@@ -167,6 +194,21 @@ fun PhotosToPdfScreen(onClose: () -> Unit, onOpenResult: (Uri) -> Unit) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item {
+                val total = photos.size
+                val exp = exportDone
+                if (importing > 0) {
+                    Column(Modifier.padding(bottom = 6.dp)) {
+                        Text("正在导入图片 " + (total - importing) + "/" + total + "…", style = MaterialTheme.typography.labelMedium)
+                        LinearProgressIndicator(progress = { if (total == 0) 0f else (total - importing).toFloat() / total }, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+                if (exp != null) {
+                    val count = photos.count { it.info != null }
+                    Column(Modifier.padding(bottom = 6.dp)) {
+                        Text("正在生成 PDF：第 " + exp + "/" + count + " 页…", style = MaterialTheme.typography.labelMedium)
+                        LinearProgressIndicator(progress = { if (count == 0) 0f else exp.toFloat() / count }, modifier = Modifier.fillMaxWidth())
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
                         Icon(Icons.Filled.PhotoLibrary, null); Text(" 选择图片")
@@ -196,13 +238,15 @@ fun PhotosToPdfScreen(onClose: () -> Unit, onOpenResult: (Uri) -> Unit) {
             itemsIndexed(photos, key = { _, p -> p.key }) { i, p ->
                 Card(Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        val thumb by produceState<Bitmap?>(null, p.uri, p.edit) {
-                            value = withContext(Dispatchers.IO) {
-                                runCatching { PhotoBitmaps.decode(context, p.uri, 320)?.let { PhotoBitmaps.apply(it, p.edit) } }.getOrNull()
-                            }
+                        val info = p.info
+                        val thumb by produceState<Bitmap?>(null, info, p.edit) {
+                            value = if (info == null) null else runCatching { store.thumb(info, p.edit) }.getOrNull()
                         }
-                        Box(Modifier.size(72.dp).background(Color(0xFFE0E0E0), RoundedCornerShape(4.dp)).clickable { editing = i }, contentAlignment = Alignment.Center) {
-                            thumb?.let { Image(it.asImageBitmap(), "第 " + (i + 1) + " 张", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
+                        Box(Modifier.size(72.dp).background(Color(0xFFE0E0E0), RoundedCornerShape(4.dp)).clickable(enabled = info != null) { editing = i }, contentAlignment = Alignment.Center) {
+                            val t = thumb
+                            if (t != null) Image(t.asImageBitmap(), "第 " + (i + 1) + " 张", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                            else if (p.failed) Text("读取失败", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB3261E))
+                            else CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                         }
                         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                             Text("第 " + (i + 1) + " 页")
@@ -214,12 +258,12 @@ fun PhotosToPdfScreen(onClose: () -> Unit, onOpenResult: (Uri) -> Unit) {
                             }
                             if (notes.isNotEmpty()) Text(notes.joinToString("，"), style = MaterialTheme.typography.bodySmall)
                         }
-                        IconButton(onClick = { editing = i }) { Icon(Icons.Filled.Tune, "编辑") }
+                        IconButton(enabled = p.info != null, onClick = { editing = i }) { Icon(Icons.Filled.Tune, "编辑") }
                         Column {
                             IconButton(enabled = i > 0, onClick = { photos.add(i - 1, photos.removeAt(i)) }, modifier = Modifier.size(36.dp)) { Icon(Icons.Filled.ArrowUpward, "上移") }
                             IconButton(enabled = i < photos.size - 1, onClick = { photos.add(i + 1, photos.removeAt(i)) }, modifier = Modifier.size(36.dp)) { Icon(Icons.Filled.ArrowDownward, "下移") }
                         }
-                        IconButton(onClick = { photos.removeAt(i) }) { Icon(Icons.Filled.Close, "移除") }
+                        IconButton(onClick = { photos.removeAt(i).info?.let { store.forget(it) } }) { Icon(Icons.Filled.Close, "移除") }
                     }
                 }
             }
@@ -228,8 +272,10 @@ fun PhotosToPdfScreen(onClose: () -> Unit, onOpenResult: (Uri) -> Unit) {
 
     editing?.let { i ->
         val item = photos.getOrNull(i)
-        if (item == null) editing = null else PhotoEditorDialog(
-            uri = item.uri,
+        val info = item?.info
+        if (item == null || info == null) editing = null else PhotoEditorDialog(
+            store = store,
+            info = info,
             initial = item.edit,
             onDone = { e -> photos[i] = item.copy(edit = e); editing = null },
             onDismiss = { editing = null },
@@ -238,12 +284,9 @@ fun PhotosToPdfScreen(onClose: () -> Unit, onOpenResult: (Uri) -> Unit) {
 }
 
 @Composable
-private fun PhotoEditorDialog(uri: Uri, initial: PhotoEdit, onDone: (PhotoEdit) -> Unit, onDismiss: () -> Unit) {
-    val context = LocalContext.current
+private fun PhotoEditorDialog(store: PhotoStore, info: PhotoInfo, initial: PhotoEdit, onDone: (PhotoEdit) -> Unit, onDismiss: () -> Unit) {
     var edit by remember { mutableStateOf(initial) }
-    val base by produceState<Bitmap?>(null, uri) {
-        value = withContext(Dispatchers.IO) { runCatching { PhotoBitmaps.decode(context, uri, 1400) }.getOrNull() }
-    }
+    val base by produceState<Bitmap?>(null, info) { value = runCatching { store.editorImage(info) }.getOrNull() }
     val shown = remember(base, edit.rotation) {
         base?.let { b ->
             if (edit.rotation == 0) b else Bitmap.createBitmap(b, 0, 0, b.width, b.height, Matrix().apply { postRotate(edit.rotation.toFloat()) }, true)

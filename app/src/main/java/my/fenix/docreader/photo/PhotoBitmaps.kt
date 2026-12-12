@@ -24,6 +24,60 @@ object PhotoBitmaps {
         } ?: 0
     }.getOrDefault(0)
 
+    fun exifRotation(file: java.io.File): Int = runCatching {
+        when (ExifInterface(file.absolutePath).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270
+            else -> 0
+        }
+    }.getOrDefault(0)
+
+    /** Stored (not yet upright) pixel size of a picture file, or null. */
+    fun bounds(file: java.io.File): IntArray? {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, o)
+        return if (o.outWidth > 0 && o.outHeight > 0) intArrayOf(o.outWidth, o.outHeight) else null
+    }
+
+    /** A small upright preview with its longer side at least [maxSide]/2 and at most about [maxSide]. */
+    fun preview(file: java.io.File, exif: Int, maxSide: Int): Bitmap? {
+        val b = bounds(file) ?: return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = PhotoMath.sampleSize(b[0], b[1], maxSide)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val raw = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
+        return if (exif == 0) raw else rotate(raw, exif)
+    }
+
+    /** Full-quality decode for the PDF, capped at A4 resolution (see [PhotoMath.exportPlan]); edits applied. */
+    fun forExport(file: java.io.File, exif: Int, edit: PhotoEdit): Bitmap? {
+        val b = bounds(file) ?: return null
+        val upW = if (exif % 180 != 0) b[1] else b[0]
+        val upH = if (exif % 180 != 0) b[0] else b[1]
+        val plan = PhotoMath.exportPlan(upW, upH, edit)
+        val opts = BitmapFactory.Options().apply { inSampleSize = plan.sample; inPreferredConfig = Bitmap.Config.ARGB_8888 }
+        var bmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
+        if (plan.scale < 0.98f) {
+            val scaled = Bitmap.createScaledBitmap(bmp, (bmp.width * plan.scale).toInt().coerceAtLeast(1), (bmp.height * plan.scale).toInt().coerceAtLeast(1), true)
+            if (scaled !== bmp) bmp.recycle()
+            bmp = scaled
+        }
+        bmp = rotate(bmp, (exif + edit.rotation) % 360)
+        return flatten(apply(bmp, edit.copy(rotation = 0)))
+    }
+
+    /** Photos are opaque: put transparent pixels on white so the PDF stores a small JPEG, not a lossless image. */
+    fun flatten(src: Bitmap): Bitmap {
+        if (!src.hasAlpha()) return src
+        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        Canvas(out).apply { drawColor(android.graphics.Color.WHITE); drawBitmap(src, 0f, 0f, null) }
+        out.setHasAlpha(false)
+        src.recycle()
+        return out
+    }
+
     /** Decodes [uri] with its longer side near [maxSide], already turned upright by EXIF. */
     fun decode(context: Context, uri: Uri, maxSide: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
