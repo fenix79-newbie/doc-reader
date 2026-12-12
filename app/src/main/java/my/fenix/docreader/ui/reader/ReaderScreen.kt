@@ -1,5 +1,7 @@
 package my.fenix.docreader.ui.reader
 
+import androidx.compose.runtime.SideEffect
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SliderColors
@@ -225,19 +227,31 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
     }
     LaunchedEffect(aloud.message) { aloud.message?.let { snackbar.showSnackbar(it) } }
 
+    // Where the next read-aloud starts (chosen by the 朗读 button or a long press).
+    var pendingFrom by remember { mutableStateOf<BookPos?>(null) }
+    // Set by the paged view: the first text position visible on the current page.
+    val visibleStart = remember { mutableStateOf<(() -> BookPos)?>(null) }
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
         ReadAloud.rate = rate; ReadAloud.pitch = pitch
-        ReadAloud.start(context, book, bookKey, book.title, pos)
+        ReadAloud.start(context, book, bookKey, book.title, pendingFrom ?: pos)
     }
-    fun startReading() {
+    fun startReadingFrom(from: BookPos) {
+        val blocks = book.chapters.getOrNull(from.chapter)?.blocks.orEmpty()
+        val start = my.fenix.docreader.book.ReadStart.forPos(blocks, book.clamp(from))
+        pendingFrom = start
         ReadAloud.rate = rate
         ReadAloud.pitch = pitch
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            ReadAloud.start(context, book, bookKey, book.title, pos)
+            ReadAloud.start(context, book, bookKey, book.title, start)
         }
     }
+    fun startReading() {
+        // Paged: first visible text on this page. Scroll: the first visible paragraph.
+        startReadingFrom(if (paged) (visibleStart.value?.invoke() ?: pos) else pos)
+    }
+    var readMenu by remember { mutableStateOf<BookPos?>(null) }
 
     val export = rememberPdfExport(
         suggestedName = book.title + ".pdf",
@@ -343,6 +357,14 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
                     }
                     val index = Paginator.pageOf(ps, pos)
                     val page = ps.getOrNull(index)
+                    SideEffect {
+                        visibleStart.value = {
+                            val pg = page
+                            val first = pg?.pieces?.firstOrNull { it is Piece.TextPiece } as? Piece.TextPiece
+                            if (pg == null || first == null) pos
+                            else BookPos(pos.chapter, first.block, first.layout.getLineStart(first.lineStart))
+                        }
+                    }
                     fun next() {
                         if (index < ps.size - 1) pos = ps[index + 1].start
                         else if (pos.chapter < book.chapters.size - 1) goChapter(pos.chapter + 1)
@@ -362,7 +384,10 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
                     Canvas(
                         Modifier.fillMaxSize()
                             .pointerInput(ps, index) {
-                                detectTapGestures { o ->
+                                detectTapGestures(onLongPress = { o ->
+                                    val hit = page?.let { Paginator.hit(it, o.x - marginPx, o.y - topPx) }
+                                    if (hit != null) readMenu = hit
+                                }) { o ->
                                     when {
                                         chrome -> chrome = false
                                         o.x < size.width * 0.3f -> prev()
@@ -424,7 +449,8 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
             }
         } else {
             ScrollReader(book, pos, colors, fontFamily, textSize, spacing, marginDp, indent, images, reading, aloud,
-                onPos = { pos = it }, onTap = { chrome = !chrome }, onChapter = { goChapter(it) })
+                onPos = { pos = it }, onTap = { chrome = !chrome }, onChapter = { goChapter(it) },
+                onLongPress = { bi -> readMenu = my.fenix.docreader.book.ReadStart.paragraph(chapter?.blocks.orEmpty(), pos.chapter, bi) })
         }
 
         if (chrome) {
@@ -503,6 +529,25 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
                 }
                 IconButton(onClick = { ReadAloud.stop(context) }) { Icon(Icons.Filled.Stop, "停止朗读", tint = barFg) }
             }
+        }
+        readMenu?.let { target ->
+            AlertDialog(
+                onDismissRequest = { readMenu = null },
+                containerColor = barBg,
+                titleContentColor = barFg,
+                textContentColor = barFg,
+                title = { Text("朗读") },
+                text = {
+                    val blocks = book.chapters.getOrNull(target.chapter)?.blocks.orEmpty()
+                    val t = (blocks.getOrNull(target.block) as? my.fenix.docreader.book.BookBlock.Text)?.text.orEmpty()
+                    val st = my.fenix.docreader.book.ReadStart.sentenceStart(t, target.offset)
+                    Text("「" + t.substring(st, minOf(t.length, st + 40)).trim() + (if (t.length - st > 40) "…" else "") + "」", color = barFg)
+                },
+                confirmButton = {
+                    TextButton(onClick = { readMenu = null; startReadingFrom(target); chrome = false }, colors = ButtonDefaults.textButtonColors(contentColor = accent)) { Text("从这里开始朗读", fontWeight = FontWeight.Bold) }
+                },
+                dismissButton = { TextButton(onClick = { readMenu = null }, colors = ButtonDefaults.textButtonColors(contentColor = barFg)) { Text("取消") } },
+            )
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 80.dp))
     }
@@ -633,6 +678,7 @@ private fun ScrollReader(
     onPos: (BookPos) -> Unit,
     onTap: () -> Unit,
     onChapter: (Int) -> Unit,
+    onLongPress: (Int) -> Unit = {},
 ) {
     val chapter = book.chapters.getOrNull(pos.chapter) ?: return
     val listState = remember(pos.chapter) { androidx.compose.foundation.lazy.LazyListState(pos.block + 1, 0) }
@@ -646,7 +692,7 @@ private fun ScrollReader(
     }
     LaunchedEffect(listState, pos.chapter) {
         snapshotFlow { listState.firstVisibleItemIndex }.collect { i ->
-            if (listState.isScrollInProgress) onPos(BookPos(pos.chapter, (i - 1).coerceIn(0, (chapter.blocks.size - 1).coerceAtLeast(0)), 0))
+            onPos(BookPos(pos.chapter, (i - 1).coerceIn(0, (chapter.blocks.size - 1).coerceAtLeast(0)), 0))
         }
     }
     LazyColumn(
@@ -688,7 +734,9 @@ private fun ScrollReader(
                             fontWeight = if (b.heading > 0) FontWeight.Bold else null,
                             textAlign = when (b.align) { 1 -> TextAlign.Center; 2 -> TextAlign.End; else -> TextAlign.Start },
                         ),
-                        modifier = Modifier.fillMaxWidth().padding(top = if (b.heading > 0) (textSize * 0.8f).dp else 0.dp, bottom = (textSize * 0.55f).dp),
+                        modifier = Modifier.fillMaxWidth()
+                            .pointerInput(bi) { detectTapGestures(onLongPress = { onLongPress(bi) }, onTap = { onTap() }) }
+                            .padding(top = if (b.heading > 0) (textSize * 0.8f).dp else 0.dp, bottom = (textSize * 0.55f).dp),
                     )
                 }
                 is BookBlock.Image -> {

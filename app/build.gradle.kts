@@ -30,8 +30,8 @@ android {
         applicationId = "my.fenix.docreader"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.2.1"
+        versionCode = 5
+        versionName = "0.2.2"
         ndk {
             // ROG Phone 6D is arm64. Other ABIs only add pdfium copies the phone never loads.
             abiFilters += "arm64-v8a"

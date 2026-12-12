@@ -67,6 +67,22 @@ class ReaderImages(private val epub: EpubBook?) {
 }
 
 object Paginator {
+    /**
+     * The text position under a point on [page]. [x], [y] are relative to the text area
+     * (inside the margins). Returns the block and the character offset, or null if the page has no text.
+     */
+    fun hit(page: ReaderPage, x: Float, y: Float): BookPos? {
+        val texts = page.pieces.filterIsInstance<Piece.TextPiece>()
+        if (texts.isEmpty()) return null
+        val piece = texts.firstOrNull { y >= it.top && y < it.top + it.height }
+            ?: texts.minByOrNull { if (y < it.top) it.top - y else y - (it.top + it.height) }!!
+        val lt = piece.layout.getLineTop(piece.lineStart).toFloat()
+        val localY = (y - piece.top + lt).coerceIn(lt, piece.layout.getLineBottom(piece.lineEnd - 1) - 1f)
+        val line = piece.layout.getLineForVertical(localY.toInt()).coerceIn(piece.lineStart, piece.lineEnd - 1)
+        val off = piece.layout.getOffsetForHorizontal(line, x.coerceAtLeast(0f))
+        return BookPos(page.start.chapter, piece.block, off)
+    }
+
     fun layout(b: BookBlock.Text, style: ReaderStyle, width: Int): StaticLayout {
         val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
             textSize = style.textSizePx

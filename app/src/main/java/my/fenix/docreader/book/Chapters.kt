@@ -170,3 +170,41 @@ object Sentences {
         return out
     }
 }
+
+/** Where read-aloud starts: the sentence that contains a position. */
+object ReadStart {
+    private val enders = setOf('。', '！', '？', '!', '?', '；', ';', '…', '\n')
+
+    /** Start offset of the sentence containing [offset] in [text] (offset itself if it starts a sentence). */
+    fun sentenceStart(text: String, offset: Int): Int {
+        var i = offset.coerceIn(0, text.length)
+        // A position right after a sentence end belongs to the next sentence.
+        while (i > 0 && text[i - 1].isWhitespace()) i--
+        if (i > 0 && (text[i - 1] in enders || (i > 1 && text[i - 1] in "”’\"」』）)" && text[i - 2] in enders))) return offset.coerceIn(0, text.length)
+        var k = i
+        while (k > 0) {
+            val c = text[k - 1]
+            if (c in enders) break
+            k--
+        }
+        while (k < i && (text[k].isWhitespace() || text[k] in "“‘\"「『（(")) k++
+        return k
+    }
+
+    /** The sentence start for [pos], or the first text after it when [pos] is on a picture. */
+    fun forPos(blocks: List<BookBlock>, pos: BookPos): BookPos {
+        val b = blocks.getOrNull(pos.block)
+        if (b is BookBlock.Text && b.text.isNotBlank()) return BookPos(pos.chapter, pos.block, sentenceStart(b.text, pos.offset))
+        for (i in pos.block until blocks.size) {
+            val t = blocks[i] as? BookBlock.Text ?: continue
+            if (t.text.isNotBlank()) return BookPos(pos.chapter, i, 0)
+        }
+        return pos
+    }
+
+    /** Start of the paragraph [block]. */
+    fun paragraph(blocks: List<BookBlock>, chapter: Int, block: Int): BookPos {
+        val b = block.coerceIn(0, (blocks.size - 1).coerceAtLeast(0))
+        return forPos(blocks, BookPos(chapter, b, 0))
+    }
+}
