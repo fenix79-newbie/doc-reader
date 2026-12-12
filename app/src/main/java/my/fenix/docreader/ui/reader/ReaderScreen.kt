@@ -192,16 +192,17 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
     val book = l.book
     val images = remember(l) { ReaderImages(l.epub) }
 
-    // Settings, kept as state so changes re-render at once.
-    var textSize by remember { mutableStateOf(prefs.textSize) }
-    var spacing by remember { mutableStateOf(prefs.lineSpacing) }
-    var marginDp by remember { mutableStateOf(prefs.marginDp) }
-    var theme by remember { mutableStateOf(prefs.theme) }
-    var font by remember { mutableStateOf(prefs.font) }
-    var paged by remember { mutableStateOf(prefs.paged) }
-    var indent by remember { mutableStateOf(prefs.indent) }
-    var rate by remember { mutableStateOf(prefs.ttsRate) }
-    var pitch by remember { mutableStateOf(prefs.ttsPitch) }
+    // All settings in one value; every change replaces only its own field (a theme change only changes colours).
+    var settings by remember { mutableStateOf(prefs.load()) }
+    val textSize = settings.textSize
+    val spacing = settings.lineSpacing
+    val marginDp = settings.marginDp
+    val theme = settings.theme
+    val font = settings.font
+    val paged = settings.paged
+    val indent = settings.indent
+    val rate = settings.ttsRate
+    val pitch = settings.ttsPitch
 
     val posKey = remember(ref.uri) { Uri.parse("reader:" + ref.uri) }
     var pos by remember { mutableStateOf(book.clamp(BookPos.decode(graph.recents.position(posKey)) ?: BookPos(0, 0, 0))) }
@@ -330,7 +331,7 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
                     withContext(Dispatchers.Default) { cache.prefetch(pos.chapter, book.chapters.size - 1) }
                 }
                 val ps = remember(cache, pos.chapter, tick) { cache.peek(pos.chapter) }
-                val footPaint = remember(colors) { Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colors.muted.toArgb(); textSize = with(density) { 11.sp.toPx() } } }
+                val footPaint = remember(colors) { Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colors.muted.toArgb(); this.textSize = with(density) { 11.sp.toPx() } } }
                 val hiPaint = remember { Paint().apply { color = 0x553D8BFD } }
                 val imgPaint = remember { Paint(Paint.FILTER_BITMAP_FLAG) }
                 val phPaint = remember(colors) { Paint().apply { color = colors.muted.copy(alpha = 0.2f).toArgb() } }
@@ -535,13 +536,13 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
     if (showSettings) {
         ModalBottomSheet(onDismissRequest = { showSettings = false }, containerColor = barBg, contentColor = barFg) {
             Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                LabeledSlider("字号 " + textSize.toInt(), textSize, 12f..36f, sliderColors) { textSize = it; prefs.textSize = it }
-                LabeledSlider("行距 " + String.format(java.util.Locale.ROOT, "%.1f", spacing), spacing, 1.1f..2.6f, sliderColors) { spacing = it; prefs.lineSpacing = it }
-                LabeledSlider("页边距 " + marginDp.toInt(), marginDp, 4f..56f, sliderColors) { marginDp = it; prefs.marginDp = it }
+                LabeledSlider("字号 " + textSize.toInt(), textSize, 12f..36f, sliderColors) { settings = settings.copy(textSize = it); prefs.textSize = it }
+                LabeledSlider("行距 " + String.format(java.util.Locale.ROOT, "%.1f", spacing), spacing, 1.1f..2.6f, sliderColors) { settings = settings.copy(lineSpacing = it); prefs.lineSpacing = it }
+                LabeledSlider("页边距 " + marginDp.toInt(), marginDp, 4f..56f, sliderColors) { settings = settings.copy(marginDp = it); prefs.marginDp = it }
                 Text("背景", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ReaderTheme.entries.forEach { t ->
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable { theme = t; prefs.theme = t }.padding(4.dp)) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable { settings = settings.withTheme(t); prefs.theme = t }.padding(4.dp)) {
                             Box(Modifier.size(40.dp).background(Color(t.background), CircleShape).border(if (t == theme) 3.dp else 1.dp, if (t == theme) accent else Color.Gray, CircleShape))
                             Text(t.label, style = MaterialTheme.typography.labelSmall, color = barFg)
                         }
@@ -550,17 +551,17 @@ fun ReaderScreen(ref: DocRef, onClose: () -> Unit, onEditText: (() -> Unit)?) {
                 Text("字体", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ReaderFont.entries.forEach { f -> FilterChip(
-                        selected = f == font, onClick = { font = f; prefs.font = f }, label = { Text(f.label) },
+                        selected = f == font, onClick = { settings = settings.copy(font = f); prefs.font = f }, label = { Text(f.label) },
                         colors = FilterChipDefaults.filterChipColors(labelColor = barFg, selectedLabelColor = barFg, selectedContainerColor = barFg.copy(alpha = 0.18f)),
                         border = FilterChipDefaults.filterChipBorder(enabled = true, selected = f == font, borderColor = barFg.copy(alpha = 0.4f), selectedBorderColor = accent),
                     ) }
                 }
-                SwitchRow("翻页模式（关闭则上下滚动）", paged) { paged = it; prefs.paged = it }
-                SwitchRow("段首缩进两字", indent) { indent = it; prefs.indent = it }
+                SwitchRow("翻页模式（关闭则上下滚动）", paged) { settings = settings.copy(paged = it); prefs.paged = it }
+                SwitchRow("段首缩进两字", indent) { settings = settings.copy(indent = it); prefs.indent = it }
                 HorizontalDivider()
                 Text("朗读（系统文字转语音，离线引擎优先）", style = MaterialTheme.typography.labelLarge)
-                LabeledSlider("语速 " + String.format(java.util.Locale.ROOT, "%.1f", rate), rate, 0.5f..2.5f, sliderColors) { rate = it; prefs.ttsRate = it; ReadAloud.rate = it }
-                LabeledSlider("音调 " + String.format(java.util.Locale.ROOT, "%.1f", pitch), pitch, 0.5f..2f, sliderColors) { pitch = it; prefs.ttsPitch = it; ReadAloud.pitch = it }
+                LabeledSlider("语速 " + String.format(java.util.Locale.ROOT, "%.1f", rate), rate, 0.5f..2.5f, sliderColors) { settings = settings.copy(ttsRate = it); prefs.ttsRate = it; ReadAloud.rate = it }
+                LabeledSlider("音调 " + String.format(java.util.Locale.ROOT, "%.1f", pitch), pitch, 0.5f..2f, sliderColors) { settings = settings.copy(ttsPitch = it); prefs.ttsPitch = it; ReadAloud.pitch = it }
                 Text("语速和音调从下一句开始生效。没有声音时，请在系统设置 → 无障碍 / 文字转语音 中选择引擎并下载中文离线语音。", style = MaterialTheme.typography.bodySmall, color = barFg.copy(alpha = 0.75f))
             }
         }

@@ -136,8 +136,36 @@ enum class ReaderTheme(val label: String, val background: Long, val text: Long, 
 
 enum class ReaderFont(val label: String) { SYSTEM("系统默认"), SERIF("宋体风格"), SANS("黑体风格"), NOTO("内置思源黑体"), MONO("等宽") }
 
+/** All reader settings as one value. Changing the theme goes through [withTheme], which touches nothing else. */
+data class ReaderSettings(
+    val textSize: Float = 19f,
+    val lineSpacing: Float = 1.7f,
+    val marginDp: Float = 22f,
+    val theme: ReaderTheme = ReaderTheme.SEPIA,
+    val font: ReaderFont = ReaderFont.SYSTEM,
+    val paged: Boolean = true,
+    val indent: Boolean = true,
+    val ttsRate: Float = 1f,
+    val ttsPitch: Float = 1f,
+) {
+    fun withTheme(t: ReaderTheme): ReaderSettings = copy(theme = t)
+}
+
 class ReaderPrefs(context: Context) {
-    private val prefs = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
+    private val store = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
+
+    fun load(): ReaderSettings = ReaderSettings(
+        textSize = textSize, lineSpacing = lineSpacing, marginDp = marginDp, theme = theme, font = font,
+        paged = paged, indent = indent, ttsRate = ttsRate, ttsPitch = ttsPitch,
+    )
+
+    /** Writes every setting (used by tests and restores); normal changes write one key each. */
+    fun saveAll(s: ReaderSettings) {
+        textSize = s.textSize; lineSpacing = s.lineSpacing; marginDp = s.marginDp; theme = s.theme; font = s.font
+        paged = s.paged; indent = s.indent; ttsRate = s.ttsRate; ttsPitch = s.ttsPitch
+    }
+
+    private val prefs get() = store
 
     var textSize: Float
         get() = prefs.getFloat("size", 19f)
