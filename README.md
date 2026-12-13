@@ -9,7 +9,8 @@
 |---|---|
 | **PDF** | 流畅滚动、双指/双击缩放、跳页、目录、全文搜索（高亮 + 结果列表）、链接、夜间/护眼模式、记住每个文件读到哪一页。**加密 PDF 每次打开都要输入密码，密码绝不保存。** |
 | PDF 标注 | 高亮、下划线、删除线、手写画笔、便签；**可视签名**（手写板，可选保存以便复用；或插入签名图片）、文本框、日期章——都能放在任意页、拖动、缩放、删除；填写 AcroForm 表单；另存为 `<原名>-signed.pdf` 或确认后覆盖原文件 |
-| **txt 小说模式** | 自动识别章节（第X章/卷/回、Chapter N、序章/番外等）生成目录；字体、字号、行距、页边距，日间/羊皮纸/护眼绿/纸张/夜间主题；翻页或滚动；记住进度；系统 TTS 离线朗读（通知栏暂停/停止） |
+| PDF 表单中文（v0.2） | 在 AcroForm 表单里填中文后字段仍可编辑：应用把内置的思源黑体子集（Noto Sans SC，GB2312 常用字，SIL OFL 1.1）嵌入 PDF |
+| **txt 小说模式** | 自动识别章节（第X章/卷/回、Chapter N、序章/番外等）生成目录；字体、字号、行距、页边距，日间/羊皮纸/护眼绿/纸张/夜间主题；翻页或滚动；记住进度；系统 TTS 离线朗读（通知栏暂停/停止）；「朗读」从当前页第一个可见句子开始，长按段落可「从这里开始朗读」；朗读时高亮当前句并自动翻页 |
 | **EPUB** | 无 DRM 的 EPUB 2/3：目录（nav/NCX）、正文、图片、基本 CSS，与小说模式共用排版、主题、进度和朗读；DRM 文件会明确提示无法打开 |
 | **txt** | 自动识别 UTF-8 / GBK(GB18030) / Big5 / UTF-16，可手动切换编码；查找；字号；编辑并保存（保留原编码或改为 UTF-8，保留 BOM 与换行风格），另存为，未保存提醒 |
 | **md** | 渲染标题、列表、任务列表、引用、代码块、表格、链接、本地图片（需授权所在文件夹，路径支持 `./`、子文件夹、`%20` 转义和中文文件名）；编辑 / 预览切换；保存同 txt |
@@ -45,8 +46,12 @@
 
 ## 安装
 
-1. 到 Releases 下载 `DocReader-v<版本>-release.apk`。
-2. 手机上直接打开安装，或电脑上：`adb install -r "%USERPROFILE%\Downloads\DocReader-v0.2.0-release.apk"`
+当前版本：**v0.2.2-beta**（versionCode 5）。
+
+1. 到 [Releases](https://github.com/fenix79-newbie/doc-reader/releases) 下载 `DocReader-v0.2.2-release.apk`，放到电脑的 Downloads 文件夹。
+2. 手机上直接打开 APK 安装，或在电脑上用 adb 覆盖安装：
+   - cmd：`adb install -r "%USERPROFILE%\Downloads\DocReader-v0.2.2-release.apk"`
+   - PowerShell：`adb install -r "$env:USERPROFILE\Downloads\DocReader-v0.2.2-release.apk"`
 
 签名证书 SHA-256（与 CallGuard 相同）：
 `9B:0F:AE:7A:12:62:94:8F:15:F1:25:17:56:BE:B9:2E:3D:CF:BB:C1:F2:63:FB:31:93:CB:3C:78:75:8B:C1:57`
