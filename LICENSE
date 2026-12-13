@@ -3,13 +3,13 @@ Copyright (C) 2026 fenix79-newbie
 
 SPDX-License-Identifier: GPL-3.0-only
 
-The DocReader program is free software: you can redistribute it and/or modify
+The CallGuard program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License, version 3, as published
 by the Free Software Foundation. This distribution is licensed under version 3
 only, not under any later version.
 
 The license text below is the unmodified GNU General Public License version 3.
-Third-party components bundled with DocReader keep their own licenses and are not
+Third-party number lists bundled in rules/ keep their own licenses and are not
 relicensed under the GPL. See THIRD_PARTY_NOTICES.md.
 
 --------------------------------------------------------------------------------

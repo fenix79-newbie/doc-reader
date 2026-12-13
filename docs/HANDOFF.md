@@ -1,3 +1,7 @@
+# 存档说明
+
+本文件是交接报告的存档记录，所在 PR 保持 OPEN，**不合并**。README、LICENSE 等文档更新另开 PR（分支 z23/readme-update）。
+
 # 文档阅读器（Doc Reader）交接报告
 
 快照时间：2026-12-12 23:10（MYT）。依据：`main` 分支代码、git log、GitHub Releases、PR #1/#2、README、CI workflow，以及已发布 APK 的实际校验结果。查不到的写「未确认」。
@@ -134,7 +138,7 @@ CI：`.github/workflows/build-apk.yml`，在 push 到 `main`、pull_request、wo
 
 待办 / 可选：
 - 仓库为 private 时应用内更新不可用；是否公开由指挥官决定。
-- README 已更新（本 PR，2026-12-13）：安装示例改为 `DocReader-v0.2.2-release.apk`，补上 PowerShell 写法和当前版本；功能表补上「PDF 表单中文」和朗读起点。
+- README 更新（2026-12-13，放在单独的 PR（分支 z23/readme-update）中，不在本存档 PR 内）：安装示例改为 `DocReader-v0.2.2-release.apk`，补上 PowerShell 写法和当前版本；功能表补上「PDF 表单中文」和朗读起点。
 - 其他新功能：未确认（指挥官说过会再想）。
 
 ## 9. 版本历史
@@ -149,14 +153,14 @@ CI：`.github/workflows/build-apk.yml`，在 push 到 `main`、pull_request、wo
 
 ## 10. 公开前检查（2026-12-13）
 
-指挥官希望按 CallGuard 的方式把本仓库改为公开；可见性由指挥官自己切换，本 PR 没有改动。
+指挥官希望按 CallGuard 的方式把本仓库改为公开；可见性由指挥官自己切换，没有改动。
 
 - **密钥扫描**：用 gitleaks 8.21.2 扫描全部 git 历史（18 个提交，含 `main`、`z23/doc-reader-v0.1.0`、`z23/doc-reader-v0.2.0`、`z23/handoff-report` 和 PR ref），并把每个历史版本的文件展开后再扫一次；另用关键词（password、keystore、secret、token、私钥、GitHub token 前缀等）人工核对。结果：**没有发现密钥、keystore、token 或密码**。签名 Secrets 只以名称出现。
 - **个人信息**：提交作者邮箱都是 GitHub noreply 地址；测试资源是自制样例（虚构小说、示例 md、示例 EPUB、ReportLab 生成的表单 PDF），没有真实个人数据。本文件提到 box 上的本地路径（`/workspace/...`），不是敏感信息。
 - **Release 附件**：5 个 APK 解包后扫描，只有常规内容（dex、res、PDFium 库、PdfBox 资源、v0.2 起的字体与 OFL 文件），没有 keystore 或密钥文件；5 个 APK 的签名证书都是 9B:0F:AE:…:8B:C1:57，SHA-256 与 Release 页列出的 digest 一致。CI artifacts 只有 debug/release APK。
-- **LICENSE**：存在，GPL-3.0-only。但它是从 CallGuard 复制来的，前言仍写「The CallGuard program」和「number lists bundled in rules/」；本 PR 已改为 DocReader 的表述，GPL 正文未动。
-- **THIRD_PARTY_NOTICES.md**：存在，已覆盖 PDFium、pdfiumandroid、PdfBox-Android（含 Liberation 字体 OFL、Adobe CMap）、commonmark、Noto Sans SC 子集（OFL 1.1，全文在 `assets/licenses/`）、AndroidX/Compose、Kotlin。本 PR 补上 SPDX 标识和 AndroidX DocumentFile。
-- **SECURITY.md**：CallGuard 公开前加了这个文件，本仓库原来没有；本 PR 按 CallGuard 的内容添加（仓库名已替换）。
+- **LICENSE**：存在，GPL-3.0-only。但它是从 CallGuard 复制来的，前言仍写「The CallGuard program」和「number lists bundled in rules/」；已在单独的 PR（分支 z23/readme-update）中改为 DocReader 的表述，GPL 正文未动。
+- **THIRD_PARTY_NOTICES.md**：存在，已覆盖 PDFium、pdfiumandroid、PdfBox-Android（含 Liberation 字体 OFL、Adobe CMap）、commonmark、Noto Sans SC 子集（OFL 1.1，全文在 `assets/licenses/`）、AndroidX/Compose、Kotlin。已在单独的 PR（分支 z23/readme-update）中补上 SPDX 标识和 AndroidX DocumentFile。
+- **SECURITY.md**：CallGuard 公开前加了这个文件，本仓库原来没有；已在单独的 PR（分支 z23/readme-update）中按 CallGuard 的内容添加（仓库名已替换）。
 - **应用内更新**：代码匿名请求 `GET https://api.github.com/repos/fenix79-newbie/doc-reader/releases?per_page=15`，不带 token。目前仓库私有，匿名请求返回 404（实测）。公开的 CallGuard 同一接口匿名请求返回 200，说明公开后可以匿名读取。下载只允许本仓库 Release 资源、GitHub 的 https 域名，并校验大小、SHA-256 摘要、包名、versionCode 更高、签名证书一致。注意：默认只提示非预发布的 Release；`v0.2.2-beta` 当前不是预发布（Latest），所以能被看到。以后如果新版本发成 prerelease，没打开「接收测试版」的用户不会收到提示。
 - **仓库描述**：目前是「干净无广告的 Android 文档阅读器：PDF（标注/可视签名/表单/加密）、txt、md、docx/xlsx/pptx」，没有提到 EPUB；可改为加上 EPUB（可选）。topics 目前为空，可加 `android`、`pdf-reader`、`epub`、`kotlin`、`jetpack-compose`（可选）。
-- **结论**：没有发现阻止公开的问题。建议先合并本 PR（LICENSE 前言修正、SECURITY.md），再由指挥官切换为公开。
+- **结论**：没有发现阻止公开的问题。建议先合并分支 z23/readme-update 的 PR（LICENSE 前言修正、SECURITY.md），再由指挥官切换为公开。本交接 PR 只作存档，不合并。
